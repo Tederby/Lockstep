@@ -1,0 +1,106 @@
+{
+  "id": "lockstep_prison_manor",
+  "name": "Lockstep Prison Manor",
+  "width": 1200,
+  "height": 800,
+  "hubNodeId": "courtroom_lift",
+  "nodes": [
+    {
+      "id": "courtroom_lift",
+      "name": "Lift Ruang Sidang",
+      "shortLabel": "Lift Sidang",
+      "x": 600,
+      "y": 400,
+      "wing": "Pusat",
+      "isChokepoint": true
+    },
+    {
+      "id": "main_corridor",
+      "name": "Koridor Utama",
+      "shortLabel": "Koridor",
+      "x": 380,
+      "y": 400,
+      "wing": "Tengah",
+      "isChokepoint": true
+    },
+    {
+      "id": "cell_block",
+      "name": "Blok Sel",
+      "shortLabel": "Blok Sel",
+      "x": 190,
+      "y": 210,
+      "wing": "Barat Laut",
+      "isChokepoint": false
+    },
+    {
+      "id": "infirmary",
+      "name": "Klinik",
+      "shortLabel": "Klinik",
+      "x": 560,
+      "y": 165,
+      "wing": "Utara",
+      "isChokepoint": false
+    },
+    {
+      "id": "dining_hall",
+      "name": "Ruang Makan",
+      "shortLabel": "R. Makan",
+      "x": 865,
+      "y": 200,
+      "wing": "Timur Laut",
+      "isChokepoint": false
+    },
+    {
+      "id": "atelier",
+      "name": "Atelier",
+      "shortLabel": "Atelier",
+      "x": 1020,
+      "y": 410,
+      "wing": "Timur",
+      "isChokepoint": false
+    },
+    {
+      "id": "incinerator",
+      "name": "Insinerator",
+      "shortLabel": "Insinerator",
+      "x": 885,
+      "y": 625,
+      "wing": "Tenggara",
+      "isChokepoint": false
+    },
+    {
+      "id": "courtyard",
+      "name": "Halaman Dalam",
+      "shortLabel": "Halaman",
+      "x": 560,
+      "y": 645,
+      "wing": "Selatan",
+      "isChokepoint": false
+    },
+    {
+      "id": "disciplinary_cell",
+      "name": "Sel Isolasi",
+      "shortLabel": "Isolasi",
+      "x": 200,
+      "y": 605,
+      "wing": "Barat Daya",
+      "isChokepoint": false
+    }
+  ],
+  "edges": [
+    { "from": "courtroom_lift", "to": "main_corridor" },
+    { "from": "courtroom_lift", "to": "infirmary" },
+    { "from": "courtroom_lift", "to": "dining_hall" },
+    { "from": "courtroom_lift", "to": "atelier" },
+    { "from": "courtroom_lift", "to": "courtyard" },
+    { "from": "main_corridor", "to": "cell_block" },
+    { "from": "main_corridor", "to": "infirmary" },
+    { "from": "main_corridor", "to": "disciplinary_cell" },
+    { "from": "main_corridor", "to": "courtyard" },
+    { "from": "cell_block", "to": "infirmary" },
+    { "from": "dining_hall", "to": "atelier" },
+    { "from": "atelier", "to": "incinerator" },
+    { "from": "incinerator", "to": "courtyard" },
+    { "from": "disciplinary_cell", "to": "courtyard" }
+  ]
+}
