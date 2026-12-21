@@ -36,6 +36,10 @@ lockstep/
 - **`src/discord/`**
   - Thin orchestration and presentation layer over `src/engine/` and `src/renderer/`.
   - Owns Discord Gateway events, slash commands, permissions, Voice Channel mute/registration sync, Private Thread lifecycle, and Single-Message Dashboard rendering.
+- **`tests/`**
+  - `tests/engine/` — Vitest deterministic suites (`graph.test.ts`, `simulation.test.ts`, `gameState.test.ts`).
+  - `tests/renderer/` — Vitest sanity & `< 450 KB` PNG buffer tests (`mapRenderer.test.ts`).
+  - `tests/discord/` — Vitest dynamic permission resolver tests (`permissions.test.ts`).
 
 ## 3. Discord Channel, Permission & Thread Lifecycle
 

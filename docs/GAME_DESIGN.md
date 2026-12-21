@@ -36,15 +36,15 @@ Designed as a compact single-layer composite map (`1200x800`) to sustain high si
 
 | Node ID | Default Label | Wing / Role | Coordinates `(x, y)` |
 | :--- | :--- | :--- | :--- |
-| `courtroom_lift` | Lift Ruang Sidang | Central Hub & Chokepoint | `(600, 400)` |
-| `main_corridor` | Koridor Utama | West-Central Chokepoint | `(400, 400)` |
-| `cell_block` | Blok Sel | Northwest Wing | `(200, 220)` |
-| `infirmary` | Klinik | North Wing | `(560, 170)` |
-| `dining_hall` | Ruang Makan | Northeast Wing | `(860, 210)` |
-| `atelier` | Atelier | East Wing | `(1010, 410)` |
-| `incinerator` | Insinerator | Southeast Wing | `(890, 620)` |
-| `courtyard` | Halaman Dalam | South Wing | `(560, 640)` |
-| `disciplinary_cell` | Sel Isolasi | Southwest Wing | `(210, 600)` |
+| `courtroom_lift` | Lift Ruang Sidang | Pusat (Chokepoint) | `(600, 400)` |
+| `main_corridor` | Koridor Utama | Tengah (Chokepoint) | `(380, 400)` |
+| `cell_block` | Blok Sel | Barat Laut | `(190, 210)` |
+| `infirmary` | Klinik | Utara | `(560, 165)` |
+| `dining_hall` | Ruang Makan | Timur Laut | `(865, 200)` |
+| `atelier` | Atelier | Timur | `(1020, 410)` |
+| `incinerator` | Insinerator | Tenggara | `(885, 625)` |
+| `courtyard` | Halaman Dalam | Selatan | `(560, 645)` |
+| `disciplinary_cell` | Sel Isolasi | Barat Daya | `(200, 605)` |
 
 Undirected edges connect outer rooms through both central chokepoints (`courtroom_lift`, `main_corridor`) and select perimeter passages so shortest paths naturally create intersections.
 
