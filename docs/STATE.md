@@ -3,6 +3,7 @@
 ## 1. Repository & Tooling Baseline
 - **Git Branch:** `main` (`.agents/`, `dist/`, `tmp-renders/`, `data/`, `node_modules/`, `.env*` verified untracked via `.gitignore`).
 - **Runtime & Stack:** Node.js LTS (`v24.15.0`), TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`, `NodeNext` ESM), `discord.js` v14, `@napi-rs/canvas`, `vitest`, `dotenv`, `tsx`.
+- **Project Configuration & Docs:** `README.md`, `package.json`, `tsconfig.json`, `vitest.config.ts`, `.env.example`, `.gitignore`.
 - **NPM Scripts:** `dev`, `start`, `build`, `typecheck`, `test`, `test:watch`, `test:render`.
 
 ## 2. Implemented Modules

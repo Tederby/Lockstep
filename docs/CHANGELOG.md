@@ -1,5 +1,8 @@
 # Lockstep — Changelog
 
+## 2026-12-22 — Project README Documentation
+- Added root `README.md` covering Lockstep MVP features, Discord Bot prerequisites/intents, `.env` setup, `/lockstep-setup` & `/lockstep` usage, custom map/theme configuration, and test/render commands.
+
 ## 2026-12-22 — Complete MVP Implementation (Engine, Renderer, Discord v14 Bot, Tests)
 - **Config & Topology (`src/config/`):** Added 9-node Manosaba-inspired Prison Manor graph (`map.json`, `mapLoader.ts`), externalized casual Indonesian themes (`themes.ts` with `lockstep_manor` and `ashen_ward`), and default match config (`defaults.ts`).
 - **Pure Simulation Engine (`src/engine/`):** Implemented Mulberry32 PRNG (`rng.ts`), deterministic BFS & multi-waypoint pathing (`graph.ts`), Selective Task assignment & Amber Flag Sector Blackout evaluation (`tasks.ts`), discrete-tick simulator with Night 1 stagger, Night 2+ previous-room start, Same-Node & Edge-Swap collision detection, Target-Intercept Kill routing, Medic protection blocking, Analyst room/player intel (`simulation.ts`), Asymmetric Intel synthesis with Red Witness Halos & Green Safe Alibi Zones (`intel.ts`), and full phase/voting/win-condition state machine (`gameState.ts`).
