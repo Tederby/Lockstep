@@ -24,13 +24,15 @@ export class VoiceManager {
     return [...vc.members.values()].filter((m) => !m.user.bot);
   }
 
-  public async setMemberMuteSafe(member: GuildMember, muted: boolean, reason: string): Promise<void> {
-    if (!member.voice.channelId) return;
-    if (member.voice.serverMute === muted) return;
+  public async setMemberMuteSafe(member: GuildMember, muted: boolean, reason: string): Promise<boolean> {
+    if (!member.voice.channelId) return true;
+    if (member.voice.serverMute === muted) return true;
     try {
       await member.voice.setMute(muted, reason);
+      return true;
     } catch (err) {
       console.warn(`[voice] Failed to set mute=${muted} for ${member.user.tag}:`, err);
+      return false;
     }
   }
 
@@ -39,41 +41,38 @@ export class VoiceManager {
    * - LOBBY / GAME_OVER: everyone unmuted
    * - NIGHT_PREP / NIGHT_ACTION: everyone muted
    * - DAY_REPORT / DISCUSSION_VOTE: alive active players unmuted; dead & spectators muted
+   *
+   * Returns display names of any members whose mute state failed to update (e.g. Missing Permissions).
    */
   public async syncPhaseMutes(
     guild: Guild,
     voiceChannelId: string,
     state: GameState
-  ): Promise<void> {
+  ): Promise<string[]> {
     const members = await this.listVoiceMembers(guild, voiceChannelId);
-    const ops: Array<Promise<void>> = [];
+    const results = await Promise.all(
+      members.map(async (member) => {
+        let targetMute = false;
+        let reason = `Lockstep ${state.phase} open mic`;
 
-    for (const member of members) {
-      if (state.phase === 'LOBBY' || state.phase === 'GAME_OVER') {
-        ops.push(this.setMemberMuteSafe(member, false, `Lockstep ${state.phase} open mic`));
-        continue;
-      }
-
-      if (state.phase === 'NIGHT_PREP' || state.phase === 'NIGHT_ACTION') {
-        ops.push(this.setMemberMuteSafe(member, true, `Lockstep Night ${state.round} silence`));
-        continue;
-      }
-
-      // DAY_REPORT or DISCUSSION_VOTE
-      const player = state.players[member.id];
-      const shouldSpeak = Boolean(player && player.alive && !player.spectator);
-      ops.push(
-        this.setMemberMuteSafe(
-          member,
-          !shouldSpeak,
-          shouldSpeak
+        if (state.phase === 'NIGHT_PREP' || state.phase === 'NIGHT_ACTION') {
+          targetMute = true;
+          reason = `Lockstep Night ${state.round} silence`;
+        } else if (state.phase === 'DAY_REPORT' || state.phase === 'DISCUSSION_VOTE') {
+          const player = state.players[member.id];
+          const shouldSpeak = Boolean(player && player.alive && !player.spectator);
+          targetMute = !shouldSpeak;
+          reason = shouldSpeak
             ? `Lockstep Day ${state.round} alive discussion`
-            : `Lockstep Day ${state.round} dead/spectator mute`
-        )
-      );
-    }
+            : `Lockstep Day ${state.round} dead/spectator mute`;
+        }
 
-    await Promise.allSettled(ops);
+        const ok = await this.setMemberMuteSafe(member, targetMute, reason);
+        return ok ? null : member.displayName;
+      })
+    );
+
+    return results.filter((name): name is string => name !== null);
   }
 
   /**

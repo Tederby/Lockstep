@@ -41,6 +41,10 @@ export interface GuildSession {
   phaseTimer: NodeJS.Timeout | null;
   phaseEndsAtUnix?: number;
   transitioning: boolean;
+  lastMuteFailures: string[];
+  refreshRunning: boolean;
+  refreshQueued: boolean;
+  refreshWaiters: Array<() => void>;
 }
 
 export class GameController {
@@ -86,25 +90,57 @@ export class GameController {
         renderCache: new RoundRenderCache(),
         drafts: new Map(),
         phaseTimer: null,
-        transitioning: false
+        transitioning: false,
+        lastMuteFailures: [],
+        refreshRunning: false,
+        refreshQueued: false,
+        refreshWaiters: []
       };
       this.sessions.set(guildId, session);
     }
     return session;
   }
 
+  /**
+   * Coalesced serialized Dashboard refresh per guild: prevents out-of-order message edits
+   * and reduces Discord rate-limit bursts when 6-10 players click concurrently.
+   */
   public async refreshDashboard(guild: Guild): Promise<void> {
     const binding = this.store.get(guild.id);
     const session = this.sessions.get(guild.id);
     if (!binding || !session) return;
 
-    await this.dashboard.upsertDashboard(guild, {
-      state: session.state,
-      map: this.map,
-      renderCache: session.renderCache,
-      phaseEndsAtUnix: session.phaseEndsAtUnix,
-      voiceChannelId: binding.voiceChannelId
-    });
+    if (session.refreshRunning) {
+      session.refreshQueued = true;
+      await new Promise<void>((resolve) => {
+        session.refreshWaiters.push(resolve);
+      });
+      return;
+    }
+
+    session.refreshRunning = true;
+    try {
+      do {
+        session.refreshQueued = false;
+        const currentSession = this.sessions.get(guild.id);
+        const currentBinding = this.store.get(guild.id);
+        if (!currentSession || !currentBinding) break;
+        await this.dashboard.upsertDashboard(guild, {
+          state: currentSession.state,
+          map: this.map,
+          renderCache: currentSession.renderCache,
+          phaseEndsAtUnix: currentSession.phaseEndsAtUnix,
+          voiceChannelId: currentBinding.voiceChannelId,
+          muteFailures: currentSession.lastMuteFailures
+        });
+      } while (session.refreshQueued);
+    } finally {
+      session.refreshRunning = false;
+      const waiters = session.refreshWaiters.splice(0, session.refreshWaiters.length);
+      for (const resolve of waiters) {
+        resolve();
+      }
+    }
   }
 
   public async openOrResetLobby(guild: Guild): Promise<void> {
@@ -129,7 +165,11 @@ export class GameController {
       renderCache: new RoundRenderCache(),
       drafts: new Map(),
       phaseTimer: null,
-      transitioning: false
+      transitioning: false,
+      lastMuteFailures: [],
+      refreshRunning: false,
+      refreshQueued: false,
+      refreshWaiters: []
     };
     this.sessions.set(guild.id, session);
 
@@ -293,7 +333,11 @@ export class GameController {
       await this.threads.provisionForMatch(dashboardCh, evilIds, theme);
     }
 
-    await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
+    session.lastMuteFailures = await this.voice.syncPhaseMutes(
+      guild,
+      binding.voiceChannelId,
+      session.state
+    );
     this.scheduleNightTimer(guild, session);
     await this.refreshDashboard(guild);
     return { ok: true };
@@ -325,7 +369,7 @@ export class GameController {
 
   public async lockPlayerNightIntent(guild: Guild, playerId: string): Promise<boolean> {
     const session = this.sessions.get(guild.id);
-    if (!session) return false;
+    if (!session || session.transitioning) return false;
     if (session.state.phase !== 'NIGHT_PREP' && session.state.phase !== 'NIGHT_ACTION') {
       return false;
     }
@@ -402,7 +446,11 @@ export class GameController {
       await this.threads.setEvilThreadLocked(guild.id, true);
 
       // 4. Unmute alive players (dead & spectators stay muted) and publish Public Map on Dashboard
-      await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
+      session.lastMuteFailures = await this.voice.syncPhaseMutes(
+        guild,
+        binding.voiceChannelId,
+        session.state
+      );
 
       const reportMs = session.state.config.dayReportDurationSeconds * 1000;
       session.phaseEndsAtUnix = Math.floor((Date.now() + reportMs) / 1000);
@@ -438,7 +486,7 @@ export class GameController {
     targetIdOrSkip: string
   ): Promise<{ ok: boolean; majorityReached: boolean }> {
     const session = this.sessions.get(guild.id);
-    if (!session || session.state.phase !== 'DISCUSSION_VOTE') {
+    if (!session || session.transitioning || session.state.phase !== 'DISCUSSION_VOTE') {
       return { ok: false, majorityReached: false };
     }
 
@@ -493,7 +541,11 @@ export class GameController {
       session.renderCache.clear();
       session.drafts.clear();
       await this.threads.setEvilThreadLocked(guild.id, false);
-      await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
+      session.lastMuteFailures = await this.voice.syncPhaseMutes(
+        guild,
+        binding.voiceChannelId,
+        session.state
+      );
       this.scheduleNightTimer(guild, session);
       await this.refreshDashboard(guild);
     } finally {
@@ -508,6 +560,7 @@ export class GameController {
   ): Promise<void> {
     this.clearTimer(session);
     session.renderCache.clear();
+    session.lastMuteFailures = [];
     await this.voice.unmuteAllInChannel(guild, voiceChannelId);
     await this.threads.archiveAndReset(guild.id);
     await this.refreshDashboard(guild);

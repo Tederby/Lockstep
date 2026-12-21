@@ -46,6 +46,7 @@ export interface DashboardRenderPayload {
   renderCache: RoundRenderCache;
   phaseEndsAtUnix?: number;
   voiceChannelId: string;
+  muteFailures?: string[];
 }
 
 /**
@@ -72,7 +73,7 @@ export class DashboardManager {
     components: ActionRowBuilder<ButtonBuilder>[];
     files: AttachmentBuilder[];
   } {
-    const { state, map, renderCache, phaseEndsAtUnix, voiceChannelId } = payload;
+    const { state, map, renderCache, phaseEndsAtUnix, voiceChannelId, muteFailures = [] } = payload;
     const theme = getTheme(state.config.themeId);
     const nodeMap = getNodeMap(map);
     const activePlayers = getActivePlayers(state);
@@ -217,6 +218,11 @@ export class DashboardManager {
 
     const descLines: string[] = [];
     if (timerLine) descLines.push(timerLine);
+    if (muteFailures.length > 0) {
+      descLines.push(
+        `⚠️ **Gagal auto-mute VC:** ${muteFailures.join(', ')} — mohon self-mute/unmute manual & cek izin bot.`
+      );
+    }
 
     if (isNight) {
       descLines.push(

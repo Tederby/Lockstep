@@ -330,6 +330,17 @@ export async function handleButtonInteraction(
   }
 
   if (id === CUSTOM_IDS.NIGHT_TASK_TOGGLE) {
+    if (
+      session.transitioning ||
+      (session.state.phase !== 'NIGHT_PREP' && session.state.phase !== 'NIGHT_ACTION')
+    ) {
+      await interaction.update({
+        content: '⚠️ Fase malam sudah berakhir.',
+        embeds: [],
+        components: []
+      });
+      return;
+    }
     const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
     if (!draft) {
       await interaction.reply({ content: 'Sesi malam sudah berakhir.', flags: MessageFlags.Ephemeral });
@@ -342,8 +353,11 @@ export async function handleButtonInteraction(
   }
 
   if (id === CUSTOM_IDS.NIGHT_SUBMIT) {
+    // Acknowledge immediately to respect Discord's 3-second interaction deadline
+    // even when this final submission triggers pre-rendering + bulk VC unmuting.
+    await interaction.deferUpdate();
     const ok = await controller.lockPlayerNightIntent(guild, interaction.user.id);
-    await interaction.update({
+    await interaction.editReply({
       content: ok
         ? '✅ **Aksi malam kamu sudah terkunci!** Tunggu pemain lain atau timer selesai.'
         : '⚠️ Fase malam sudah ditutup.',
@@ -535,9 +549,11 @@ export async function handleSelectMenuInteraction(
   if (!session || !value) return;
 
   if (id === CUSTOM_IDS.VOTE_SELECT) {
+    // Acknowledge immediately so majority lock-in + thread/mute transition never hits Discord 3s timeout.
+    await interaction.deferUpdate();
     const res = await controller.registerDayVote(guild, interaction.user.id, value);
     if (!res.ok) {
-      await interaction.update({
+      await interaction.editReply({
         content: '⚠️ Voting sudah ditutup atau target tidak valid.',
         components: []
       });
@@ -547,10 +563,23 @@ export async function handleSelectMenuInteraction(
       value === 'SKIP'
         ? 'Lewati Voting (Skip)'
         : (session.state.players[value]?.displayName ?? value);
-    await interaction.update({
+    await interaction.editReply({
       content: res.majorityReached
         ? `🗳️ Suaramu untuk **${targetLabel}** tercatat — **mayoritas tercapai**, hasil langsung diproses!`
         : `🗳️ Suaramu untuk **${targetLabel}** tercatat. Kamu masih bisa ganti pilihan sebelum waktu habis.`,
+      components: []
+    });
+    return;
+  }
+
+  // Reject stale Night Action menu selections if phase already moved on
+  if (
+    session.transitioning ||
+    (session.state.phase !== 'NIGHT_PREP' && session.state.phase !== 'NIGHT_ACTION')
+  ) {
+    await interaction.update({
+      content: '⚠️ Fase malam sudah selesai.',
+      embeds: [],
       components: []
     });
     return;
