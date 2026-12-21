@@ -1,0 +1,118 @@
+import {
+  Client,
+  Events,
+  GatewayIntentBits,
+  REST,
+  Routes,
+  MessageFlags
+} from 'discord.js';
+import { GuildStore } from './guildStore.js';
+import { DashboardManager } from './dashboardManager.js';
+import { VoiceManager } from './voiceManager.js';
+import { PrivateThreadManager } from './threadManager.js';
+import { GameController } from './gameController.js';
+import {
+  buildSlashCommands,
+  handleLockstepControlCommand,
+  handleSetupCommand
+} from './setupCommand.js';
+import { handleButtonInteraction, handleSelectMenuInteraction } from './interactions.js';
+
+export interface BotEnvConfig {
+  token: string;
+  clientId: string;
+  guildId?: string;
+  baseMapPath?: string;
+}
+
+export async function registerSlashCommands(cfg: BotEnvConfig): Promise<void> {
+  const rest = new REST({ version: '10' }).setToken(cfg.token);
+  const body = buildSlashCommands();
+
+  if (cfg.guildId) {
+    await rest.put(Routes.applicationGuildCommands(cfg.clientId, cfg.guildId), { body });
+    console.log(`[discord] Registered guild slash commands for guild ${cfg.guildId}`);
+  } else {
+    await rest.put(Routes.applicationCommands(cfg.clientId), { body });
+    console.log('[discord] Registered global slash commands');
+  }
+}
+
+export function createLockstepBot(cfg: BotEnvConfig): {
+  client: Client;
+  controller: GameController;
+  shutdown: () => Promise<void>;
+} {
+  const client = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.GuildMembers
+    ]
+  });
+
+  const store = new GuildStore();
+  const dashboard = new DashboardManager(store);
+  const voice = new VoiceManager();
+  const threads = new PrivateThreadManager();
+  const controller = new GameController(store, dashboard, voice, threads, cfg.baseMapPath);
+
+  controller.onGameOver((guildId, result) => {
+    console.log(
+      `[game] Guild ${guildId} finished: winner=${result.winnerFaction} (${result.reason}) rounds=${result.roundsPlayed}`
+    );
+  });
+
+  client.once(Events.ClientReady, (readyClient) => {
+    console.log(`[discord] Lockstep online as ${readyClient.user.tag}`);
+  });
+
+  client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+    void controller.handleVoiceStateUpdate(oldState, newState);
+  });
+
+  client.on(Events.InteractionCreate, async (interaction) => {
+    try {
+      if (interaction.isChatInputCommand()) {
+        if (interaction.commandName === 'lockstep-setup') {
+          await handleSetupCommand(interaction, store, controller);
+        } else if (interaction.commandName === 'lockstep') {
+          await handleLockstepControlCommand(interaction, store, controller);
+        }
+        return;
+      }
+
+      if (interaction.isButton()) {
+        await handleButtonInteraction(interaction, controller);
+        return;
+      }
+
+      if (interaction.isStringSelectMenu()) {
+        await handleSelectMenuInteraction(interaction, controller);
+      }
+    } catch (err) {
+      console.error('[discord] Interaction error:', err);
+      if (interaction.isRepliable()) {
+        const payload = {
+          content: '⚠️ Terjadi kendala saat memproses interaksi. Coba tekan tombolnya lagi.',
+          flags: MessageFlags.Ephemeral as const
+        };
+        if (interaction.deferred || interaction.replied) {
+          await interaction.followUp(payload).catch(() => undefined);
+        } else {
+          await interaction.reply(payload).catch(() => undefined);
+        }
+      }
+    }
+  });
+
+  const shutdown = async (): Promise<void> => {
+    console.log('[lockstep] Shutting down gracefully — unmuting active VC participants...');
+    await controller.shutdownAll(client).catch((err) => {
+      console.error('[lockstep] Cleanup error:', err);
+    });
+    await client.destroy();
+  };
+
+  return { client, controller, shutdown };
+}
