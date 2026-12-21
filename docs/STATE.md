@@ -4,7 +4,7 @@
 - **Git Branch:** `main` (`.agents/`, `dist/`, `tmp-renders/`, `data/`, `node_modules/`, `.env*` verified untracked via `.gitignore`).
 - **Runtime & Stack:** Node.js LTS (`v24.15.0`), TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`, `NodeNext` ESM), `discord.js` v14, `@napi-rs/canvas`, `vitest`, `dotenv`, `tsx`.
 - **Project Configuration & Docs:** `README.md`, `package.json`, `tsconfig.json`, `vitest.config.ts`, `.env.example`, `.gitignore`.
-- **NPM Scripts:** `dev`, `start`, `build`, `typecheck`, `test`, `test:watch`, `test:render`.
+- **NPM Scripts:** `dev`, `start`, `build`, `typecheck`, `test`, `test:watch`, `test:render`, `test:balance`.
 
 ## 2. Implemented Modules
 - **`src/config/`**
@@ -16,7 +16,8 @@
   - `rng.ts`: Seeded Mulberry32 PRNG (`createSeededRng`).
   - `graph.ts`: Undirected adjacency builder, lexicographical deterministic BFS shortest path, multi-waypoint route composer.
   - `tasks.ts`: Selective Task assignment (40%–60% ratio of alive Good players), completion adjacent-footsteps clues, and Amber Flag next-night Sector Blackout generator.
-  - `simulation.ts`: Discrete-tick traversal, Night 1 hub stagger & Night 2+ previous-room departure, Target-Intercept Kill routing (with early-arrival wait & Medic protection blocking), Same-Node & Edge-Swap hallway collision detection, Blackout silhouette masking, and Analyst room/player trace intel.
+  - `simulation.ts`: Discrete-tick traversal, Night 1 hub stagger & Night 2+ previous-room departure, Target-Intercept Kill routing (closest BFS + round-rotating single executor for multi-Killer, early-arrival wait & Medic protection blocking), Same-Node & Edge-Swap hallway collision detection, Blackout silhouette masking, and Analyst room/player trace intel.
+  - `balanceSim.ts`: Deterministic Monte Carlo balance telemetry CLI (`npm run test:balance`) measuring sightings, killer witness rate, edge-swap share, and safe alibi room availability across 6/8/10 players.
   - `intel.ts`: Asymmetric Intel synthesizer (`PublicIntel`, `GoodPersonalIntel`, `EvilTacticalIntel` with Red Witness Halos and Green Safe Alibi Zones).
   - `gameState.ts`: Pure state machine covering Lobby roster/config, role distribution, Night intent validation (including Medic consecutive-night restriction), Day voting with strict majority lock-in and tie handling, and Good/Evil win condition resolution emitting `GameResult`.
 - **`src/renderer/` (`@napi-rs/canvas`)**
@@ -29,24 +30,31 @@
   - `guildStore.ts`: Local JSON guild binding persistence (`data/guilds.json`).
   - `setupCommand.ts`: `/lockstep-setup` category provisioning and `/lockstep` lobby/stop/sync-vc controls.
   - `threadManager.ts`: Auto-managed Evil Faction Private Thread (Night unlocked / Day locked) and Graveyard Private Thread inside Dashboard channel.
-  - `voiceManager.ts`: Automated Server Mute per phase, VC member scanning, and graceful unmute cleanup.
-  - `dashboardManager.ts`: Single-Message Dashboard anchor embed & persistent buttons (`Cek Role & Info`, `Aksi Malam`, `Lihat Peta & Log Pagi`, `Voting`, Lobby controls).
-  - `interactions.ts`: Ephemeral handlers for all buttons and select menus (serving pre-rendered maps directly from `RoundRenderCache`).
-  - `gameController.ts` & `bot.ts` & `src/index.ts`: Phase timers, VC auto-register/late-spectator listener, `Night -> Pre-render -> Day` orchestration, and `SIGINT`/`SIGTERM` graceful unmute shutdown.
+  - `voiceManager.ts`: Automated Server Mute per phase, resilient per-member error handling returning failed display names for Dashboard warnings, VC member scanning, and graceful unmute cleanup.
+  - `dashboardManager.ts`: Single-Message Dashboard anchor embed, mute-failure warning banner, & persistent buttons (`Cek Role & Info`, `Aksi Malam`, `Lihat Peta & Log Pagi`, `Voting`, Lobby controls).
+  - `interactions.ts`: Ephemeral handlers with immediate `deferUpdate()` before heavy transitions (`NIGHT_SUBMIT`, `VOTE_SELECT`), stale Night panel rejection, and direct RAM-cached map delivery.
+  - `gameController.ts` & `bot.ts` & `src/index.ts`: In-memory match sessions, coalesced serialized Dashboard refreshes, transitioning guards, phase timers, VC auto-register/late-spectator listener, `Night -> Pre-render -> Day` orchestration, and `SIGINT`/`SIGTERM` graceful unmute shutdown.
 
 ## 3. Verified Checks & Test Suites
 - **TypeScript Check (`npm run typecheck`):** Passing (`tsc --noEmit`, 0 errors).
 - **Build (`npm run build`):** Passing (`tsc` compiles cleanly to `dist/`).
-- **Unit Tests (`npm test` — Vitest):** 5 test files, 16/16 passing:
+- **Unit & Integration Tests (`npm test` — Vitest):** 8 test files, 23/23 passing:
   - `tests/engine/graph.test.ts` (4 tests)
-  - `tests/engine/simulation.test.ts` (6 tests)
+  - `tests/engine/simulation.test.ts` (7 tests)
   - `tests/engine/gameState.test.ts` (3 tests)
   - `tests/renderer/mapRenderer.test.ts` (1 test)
   - `tests/discord/permissions.test.ts` (2 tests)
+  - `tests/discord/voiceManager.test.ts` (1 test)
+  - `tests/discord/gameController.test.ts` (2 tests)
+  - `tests/discord/interactions.test.ts` (3 tests)
 - **Visual Render Harness (`npm run test:render`):** Passing, visually verified, all PNG buffers under 450 KB:
   - `public.png`: `150.9 KB`
   - `good_player.png`: `152.9 KB`
   - `evil_cheatsheet.png`: `193.7 KB`
+- **Monte Carlo Spatial Balance Telemetry (`npm run test:balance`, 500 uniform-random Night 2+ rounds/cohort):**
+  - 6 players (1 Evil): `2.46` sightings/Good, `91.4%` killer witness rate (`2.63` avg witnesses when seen), `12.1%` edge-swap share, `0.77/9` avg safe alibi rooms.
+  - 8 players (2 Evil): `3.17` sightings/Good, `93.6%` killer witness rate (`2.81` avg witnesses when seen), `12.5%` edge-swap share, `0.45/9` avg safe alibi rooms.
+  - 10 players (2 Evil): `4.10` sightings/Good, `96.8%` killer witness rate (`3.66` avg witnesses when seen), `12.3%` edge-swap share, `0.25/9` avg safe alibi rooms.
 
 ## 4. Active Engineering Invariants
 - `src/engine/` imports zero Discord, canvas, filesystem, or environment dependencies.

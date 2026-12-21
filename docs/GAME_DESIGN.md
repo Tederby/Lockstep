@@ -59,6 +59,7 @@ Undirected edges connect outer rooms through both central chokepoints (`courtroo
   - **Edge-Swap Collision:** At any tick `t >= 1`, if `posA[t] === posB[t - 1] && posB[t] === posA[t - 1]` (with `posA[t] !== posA[t - 1]`), both players passed each other in a hallway; an encounter is logged at the exact midpoint of the connecting edge.
 - **Target-Intercept Kill Routing:**
   - The executing Evil Killer selects a target player and a Standby Room (alibi).
+  - **Multi-Killer Coordination (2+ Evil):** All alive Evil Killers may vote on a night target (resolved by majority/consensus). Exactly **one executing Killer** physically traverses the intercept route: the engine selects the Killer among the consensus voters with the **shortest BFS distance** to the target's Standby Room, breaking equidistant ties via deterministic round rotation (`(round - 1) % closest.length`). Non-executing Evil teammates travel normally (`Start -> Own Standby Room`), generate normal sightings/alibis, and appear on teammates' Tactical Maps.
   - The engine computes: `Killer Start -> Target's Destination Room (Standby) -> Killer Standby Room`.
   - If the Killer reaches the target's destination before the target arrives, the Killer waits until arrival tick, executes the kill (creating a corpse at that room unless blocked by Medic protection), then walks to the Killer's Standby Room.
   - Every step of the intercept route participates in normal tick collision detection so witnesses along the path can spot the Killer.

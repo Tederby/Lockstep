@@ -36,6 +36,7 @@
     - `Manage Threads` & `Create Private Threads` & `Send Messages in Threads`
     - `View Channels`, `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `Manage Messages`
     - `Connect`, `Speak`, `Mute Members`
+  - **Catatan Operasional:** Tempatkan role bot di atas role pemain agar izin channel/voice konsisten. Jika auto-mute gagal untuk pemain tertentu karena izin, Dashboard menampilkan peringatan agar pemain melakukan self-mute manual. State match aktif disimpan di memori (MVP), sehingga jika proses bot di-restart mendadak di tengah permainan, jalankan `/lockstep stop` setelah bot menyala kembali untuk meng-unmute VC dan membuka lobby baru.
 
 ---
 
@@ -110,6 +111,9 @@ npm test
 
 # Hasilkan sample PNG ke tmp-renders/ (public.png, good_player.png, evil_cheatsheet.png)
 npm run test:render
+
+# Jalankan simulasi Monte Carlo (500 malam/cohort) untuk metrik balance spasial 6/8/10 pemain
+npm run test:balance
 ```
 
 ---

@@ -39,7 +39,7 @@ lockstep/
 - **`tests/`**
   - `tests/engine/` — Vitest deterministic suites (`graph.test.ts`, `simulation.test.ts`, `gameState.test.ts`).
   - `tests/renderer/` — Vitest sanity & `< 450 KB` PNG buffer tests (`mapRenderer.test.ts`).
-  - `tests/discord/` — Vitest dynamic permission resolver tests (`permissions.test.ts`).
+  - `tests/discord/` — Vitest suites for permissions (`permissions.test.ts`), voice mute matrix & failure resilience (`voiceManager.test.ts`), phase lifecycle/timers/concurrency (`gameController.test.ts`), and 3-second deadline & stale panel safety (`interactions.test.ts`).
 
 ## 3. Discord Channel, Permission & Thread Lifecycle
 
@@ -57,9 +57,16 @@ lockstep/
     2. **Graveyard Thread:** Eliminated players added immediately upon death (Night kill or Day execution) so they can spectate/chat while Server-Muted in VC.
   - Both threads are locked/archived cleanly on `GAME_OVER` or lobby reset.
 
-## 4. Pre-Render Buffer Caching Lifecycle
+## 4. Pre-Render Buffer Caching & Concurrency Lifecycle
 
-- **3-Second Interaction Deadline Invariant:** Discord button interactions are never allowed to execute canvas drawing on demand.
+- **3-Second Interaction Deadline Invariant:**
+  - Discord button interactions never execute canvas drawing on demand.
+  - Heavy-transition handlers (`NIGHT_SUBMIT` and `VOTE_SELECT`) call `interaction.deferUpdate()` **before** invoking `GameController` so the final night submission (triggering pre-rendering + bulk VC unmuting) or majority vote lock-in never hits Discord's 3-second interaction expiry (`Unknown Interaction 10062`).
+  - Stale Night panel toggles and select menus are rejected cleanly once phase leaves Night or `session.transitioning` is active.
+- **Coalesced Serialized Dashboard Refreshes:**
+  - `GameController.refreshDashboard()` serializes and coalesces concurrent edits per guild so simultaneous button clicks from 6–10 players cannot produce out-of-order embed overwrites or rate-limit bursts.
+- **In-Memory Session Runtime Boundary (MVP):**
+  - Only guild channel bindings (`data/guilds.json`) persist across restarts. Active match sessions (`GameState`, `setTimeout` phase timers, ephemeral drafts, and `RoundRenderCache`) live in RAM; an unexpected process restart resets active matches, and `/lockstep stop` unmutes any remaining VC participants cleanly once the bot reconnects.
 - **Night -> Day Pipeline:**
   1. Night closes (timer expires or all alive players submit intents).
   2. Engine executes pure tick simulation and synthesizes `PublicIntel`, per-player `GoodPersonalIntel`, and per-Evil `EvilTacticalIntel`.
