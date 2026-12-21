@@ -228,17 +228,41 @@ export function simulateNight(input: SimulateNightInput): NightSimulationResult 
       killerVotes.set(targetId, voters);
     }
 
-    // Pick majority / consensus target (tie-break deterministically by first killer in aliveOrder).
+    // Pick majority / consensus target (tie-break deterministically by first target in map order).
     let chosenTargetId: string | null = null;
-    let executingKillerId: string | null = null;
+    let winningVoters: string[] = [];
     let highestVotes = 0;
 
     for (const [targetId, voters] of killerVotes.entries()) {
       if (voters.length > highestVotes) {
         highestVotes = voters.length;
         chosenTargetId = targetId;
-        executingKillerId = voters[0]!;
+        winningVoters = voters;
       }
+    }
+
+    // Among killers who agreed on the target, select the physically closest killer to
+    // the target's Standby Room; break equidistant ties via deterministic round rotation
+    // so the same killer is not permanently forced to take all physical risk.
+    let executingKillerId: string | null = null;
+    if (chosenTargetId && winningVoters.length > 0) {
+      const targetDest = rawPaths[chosenTargetId]!.standbyRoomId;
+      let minDist = Number.POSITIVE_INFINITY;
+      let closestVoters: string[] = [];
+
+      for (const killerId of winningVoters) {
+        const killerStart = round === 1 ? map.hubNodeId : players[killerId]!.currentRoom;
+        const dist = findShortestPath(map, killerStart, targetDest, adjacency).length - 1;
+        if (dist < minDist) {
+          minDist = dist;
+          closestVoters = [killerId];
+        } else if (dist === minDist) {
+          closestVoters.push(killerId);
+        }
+      }
+
+      const rotationIndex = Math.max(0, round - 1) % closestVoters.length;
+      executingKillerId = closestVoters[rotationIndex]!;
     }
 
     if (chosenTargetId && executingKillerId) {

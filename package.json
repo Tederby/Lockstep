@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:render": "tsx src/renderer/testRender.ts"
+    "test:render": "tsx src/renderer/testRender.ts",
+    "test:balance": "tsx src/engine/balanceSim.ts"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.70",

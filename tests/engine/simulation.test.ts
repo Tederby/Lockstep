@@ -401,4 +401,77 @@ describe('Discrete-Tick Movement, Collisions, Tasks & Asymmetric Intel', () => {
       'atelier'
     ]);
   });
+
+  it('selects the closest killer to target standby and rotates equidistant killers by round', () => {
+    // v1 stays at cell_block.
+    // k1 is at incinerator (3 hops from cell_block), k2 is at main_corridor (1 hop from cell_block).
+    // Even though k1 is first in playerOrder, k2 MUST be selected as executor!
+    const playersClosest: Record<string, PlayerState> = {
+      v1: makePlayer('v1', 'civilian', 'cell_block'),
+      k1: makePlayer('k1', 'killer', 'incinerator'),
+      k2: makePlayer('k2', 'killer', 'main_corridor')
+    };
+
+    const resClosest = simulateNight({
+      round: 2,
+      map,
+      players: playersClosest,
+      playerOrder: ['v1', 'k1', 'k2'],
+      intents: {
+        v1: { playerId: 'v1', standbyRoomId: 'cell_block' },
+        k1: { playerId: 'k1', standbyRoomId: 'incinerator', killTargetId: 'v1' },
+        k2: { playerId: 'k2', standbyRoomId: 'disciplinary_cell', killTargetId: 'v1' }
+      },
+      taskAssignments: {},
+      activeBlackoutNodeIds: [],
+      night1NoKill: true,
+      tasksCompletedBeforeNight: 0,
+      taskGoalTotal: 4,
+      rng: createSeededRng(11)
+    });
+    expect(resClosest.deaths[0]?.killerId).toBe('k2');
+
+    // Equidistant killers: both at 1 hop from courtroom_lift (main_corridor and atelier).
+    // Round 2 -> index (2-1)%2 = 1 -> k2 executes; Round 3 -> index (3-1)%2 = 0 -> k1 executes.
+    const playersEquidistant: Record<string, PlayerState> = {
+      v1: makePlayer('v1', 'civilian', 'courtroom_lift'),
+      k1: makePlayer('k1', 'killer', 'main_corridor'),
+      k2: makePlayer('k2', 'killer', 'atelier')
+    };
+    const intentsEq: Record<string, NightIntent> = {
+      v1: { playerId: 'v1', standbyRoomId: 'courtroom_lift' },
+      k1: { playerId: 'k1', standbyRoomId: 'main_corridor', killTargetId: 'v1' },
+      k2: { playerId: 'k2', standbyRoomId: 'atelier', killTargetId: 'v1' }
+    };
+
+    const round2 = simulateNight({
+      round: 2,
+      map,
+      players: playersEquidistant,
+      playerOrder: ['v1', 'k1', 'k2'],
+      intents: intentsEq,
+      taskAssignments: {},
+      activeBlackoutNodeIds: [],
+      night1NoKill: true,
+      tasksCompletedBeforeNight: 0,
+      taskGoalTotal: 4,
+      rng: createSeededRng(12)
+    });
+    const round3 = simulateNight({
+      round: 3,
+      map,
+      players: playersEquidistant,
+      playerOrder: ['v1', 'k1', 'k2'],
+      intents: intentsEq,
+      taskAssignments: {},
+      activeBlackoutNodeIds: [],
+      night1NoKill: true,
+      tasksCompletedBeforeNight: 0,
+      taskGoalTotal: 4,
+      rng: createSeededRng(13)
+    });
+
+    expect(round2.deaths[0]?.killerId).toBe('k2');
+    expect(round3.deaths[0]?.killerId).toBe('k1');
+  });
 });
