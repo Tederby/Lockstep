@@ -9,6 +9,7 @@ import {
 import { GuildStore } from './guildStore.js';
 import { DashboardManager } from './dashboardManager.js';
 import { VoiceManager } from './voiceManager.js';
+import { VoiceSoundManager } from './soundManager.js';
 import { PrivateThreadManager } from './threadManager.js';
 import { GameController } from './gameController.js';
 import {
@@ -71,8 +72,9 @@ export function createLockstepBot(cfg: BotEnvConfig): {
   const store = new GuildStore();
   const dashboard = new DashboardManager(store);
   const voice = new VoiceManager();
+  const sound = new VoiceSoundManager();
   const threads = new PrivateThreadManager();
-  const controller = new GameController(store, dashboard, voice, threads);
+  const controller = new GameController(store, dashboard, voice, threads, sound);
 
   controller.onGameOver((guildId, result) => {
     console.log(

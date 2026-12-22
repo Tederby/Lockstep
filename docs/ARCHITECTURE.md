@@ -4,7 +4,9 @@
 
 ```text
 lockstep/
-├── assets/maps/           # Uniform 1050x496 textless Manosaba parchment floorplans (b1f.png, 1f.png, 2f.png)
+├── assets/
+│   ├── maps/              # Uniform 1050x496 textless Manosaba parchment floorplans (b1f.png, 1f.png, 2f.png)
+│   └── sfx/               # Optional custom phase SFX overrides (.ogg/.mp3/.wav) + README catalog
 ├── docs/                  # Living documentation (ARCHITECTURE, GAME_DESIGN, STATE, CHANGELOG)
 ├── src/
 │   ├── config/            # map.json, mapLoader.ts, gimmicks.ts, themes.ts, defaults.ts
@@ -35,7 +37,7 @@ lockstep/
   - `eventCards.ts`: Renders compact `760×340` Diegetic parchment WebP Event Cards (`renderBriefingCard`, `renderCorpseEventCard`, `renderVoteVerdictCard`, `renderGameOverCard`) using font-independent vector wax-seal emblems (`drawSealEmblem`).
   - `cache.ts`: `RoundRenderCache` stores `publicBuffer`, `spectatorBuffer` (single shared omniscient folio per step), `eventCardBuffer`, and per-player WebP `Buffer`s in RAM (`< 450 KB` folios, `< 100 KB` event cards).
 - **`src/discord/` & `src/index.ts`**
-  - Single-Message Dashboard (`dashboardManager.ts`), ephemeral/public interaction routing (`interactions.ts`), v2 phase orchestration & Host/DC management (`gameController.ts`), dynamic `memberRoleId`/`@everyone` overwrites (`permissions.ts`), guild binding persistence (`guildStore.ts`), slash commands (`setupCommand.ts`), Private Threads (`threadManager.ts`), VC mute sync (`voiceManager.ts`), and gateway bootstrap (`bot.ts`).
+  - Single-Message Dashboard (`dashboardManager.ts`), ephemeral/public interaction routing (`interactions.ts`), v2 phase orchestration & Host/DC management (`gameController.ts`), dynamic `memberRoleId`/`@everyone` overwrites (`permissions.ts`), guild binding persistence (`guildStore.ts`), slash commands (`setupCommand.ts`), Private Threads (`threadManager.ts`), VC mute sync (`voiceManager.ts`), non-blocking VC phase SFX (`soundManager.ts`), and gateway bootstrap (`bot.ts`).
 
 ## 3. Single-Channel Dashboard, Latency & Recovery Invariants
 

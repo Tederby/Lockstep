@@ -2,7 +2,7 @@
 
 ## 1. Repository & Tooling Baseline
 - **Git Branch:** `main` (`.agents/`, `dist/`, `tmp-renders/`, `data/`, `node_modules/`, `.env*` ignored via `.gitignore`; `HANDOFF.md` and 6 raw root `.jpg` source images removed).
-- **Runtime & Stack:** Node.js (`v24.15.0`), TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`, `NodeNext` ESM), `discord.js` v14, `@napi-rs/canvas`, `vitest`, `dotenv`, `tsx`.
+- **Runtime & Stack:** Node.js (`v24.15.0`), TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`, `NodeNext` ESM), `discord.js` v14, `@discordjs/voice` (`libsodium-wrappers`, `opusscript`, `@snazzah/davey`, `ffmpeg-static`), `@napi-rs/canvas`, `vitest`, `dotenv`, `tsx`.
 - **NPM Scripts:** `dev`, `start`, `build`, `typecheck`, `test`, `test:watch`, `test:render`, `test:balance`.
 - **Floorplan Assets (`assets/maps/`):** Uniform `1050×496` textless Manosaba parchment floorplans (`b1f.png`, `1f.png`, `2f.png`).
 
@@ -11,7 +11,7 @@
   - `map.json` & `mapLoader.ts`: 3-floor + exterior Manosaba graph (32 nodes, 24 selectable rooms with exact wall-measured `roomBounds`/`roomPolygon`, hub **`f1_courtroom` / Ruang Sidang**, indoor-only `wallAdjacentRoomIds`, default gimmick validation in `loadDefaultMap()`).
   - `gimmicks.ts`: 8 location-based Room Gimmicks (`f1_courtroom`, `f2_library`, `f1_infirmary`, `b1f_incinerator`, `f2_atelier`, `f2_recreation`, `ext_warehouse`, `ext_sunroom`).
   - `themes.ts`: Casual Indonesian UI copy for `civilian` / `devil` (`lockstep_manor`, `ashen_ward`), including button labels for `Pengaturan Sesi`, `Dev Test`, `Next Phase`, and `Panduan Gimmick`.
-  - `defaults.ts`: v2 defaults (`roamingStepsPerCycle: 3`, `roamingStepDurationSeconds: 25`, `roamingStepPauseSeconds: 4`, `briefingDurationSeconds: 300`, `dayReportDurationSeconds: 10`, `discussionVoteDurationSeconds: 180`, `voteResultDurationSeconds: 10`, `selectiveTaskRatio: 0.5`, `highRiskTaskCount: 2`, `spectatorMapMode: 'dead_only'`).
+  - `defaults.ts`: v2 defaults (`roamingStepsPerCycle: 3`, `roamingStepDurationSeconds: 25`, `roamingStepPauseSeconds: 4`, `briefingDurationSeconds: 300`, `dayReportDurationSeconds: 10`, `discussionVoteDurationSeconds: 180`, `voteResultDurationSeconds: 10`, `selectiveTaskRatio: 0.5`, `highRiskTaskCount: 2`, `spectatorMapMode: 'dead_only'`, `voiceSfxEnabled: true`).
 - **`src/engine/` (100% Pure & Deterministic)**
   - `types.ts`, `rng.ts`, `graph.ts`, `tasks.ts`, `gimmickResolver.ts`, `intel.ts`, `simulation.ts`, `gameState.ts`, `botAi.ts`, `balanceSim.ts`:
     - Multi-Step Roaming with FNaF-style step movement, BFS trails, and 3-wave Step-1 courtroom departure stagger.
@@ -24,13 +24,13 @@
     - Omniscient Spectator / Arwah Folio (`renderSpectatorOmniscientMap`, pre-rendered into `RoundRenderCache.spectatorBuffer`): displays all alive players' end-of-step PFPs tinted by faction (crimson Devil vs. verdigris Tahanan), Devil-only routes, all corpses (discovered & hidden), High-Risk Task rooms, and Blackout sectors.
     - `760×340` parchment WebP Event Cards (`Briefing`, `Corpse/Missing`, `Vote Verdict`, `Game Over`) with font-independent vector wax-seal emblems.
 - **`src/discord/` & `src/index.ts`**
-  - `permissions.ts`, `guildStore.ts`, `setupCommand.ts`, `threadManager.ts`, `voiceManager.ts`, `dashboardManager.ts`, `interactions.ts`, `gameController.ts`, `bot.ts`, `src/index.ts`:
-    - Single-channel Dashboard (`#papan-kontrol`) with public 25-option destination dropdown (`deferReply` ephemeral), `ROAMING_PAUSE` dropdown cleanup, Host-gated `⚙️ Pengaturan Sesi` 5-row dropdown panel (including combined Theme & `Peta Pengamat` selector: `Mati`, `Arwah Saja`, `Arwah & Penonton`), ephemeral `Peta Pengamat` view with concise step summary inside `VIEW_PERSONAL_MAP`, `🧪 Dev Test` mode (`/lockstep dev-test` or Lobby button) with heuristic Bot AI seat fill, disabled timers, and manual `⏭️ Next Phase` button, `📖 Panduan Gimmick` ephemeral guide, `⚡ Aksi Khusus` panel (synced chosen destination, Devil stalk missing-target warning, live teammate plans + `<#evilThreadId>` link), Host/Admin gating, `ClientReady` startup VC auto-unmute sweep, in-game DC tracking (`🔌`), and multi-Devil `Ruang Gelap` thread (`>= 2` Devils total; only human Devil IDs passed to `members.add()` and `isBotAi` skipped on graveyard `members.add()` and avatar prefetch).
+  - `permissions.ts`, `guildStore.ts`, `setupCommand.ts`, `threadManager.ts`, `voiceManager.ts`, `soundManager.ts`, `dashboardManager.ts`, `interactions.ts`, `gameController.ts`, `bot.ts`, `src/index.ts`:
+    - Single-channel Dashboard (`#papan-kontrol`) with public 25-option destination dropdown (`deferReply` ephemeral), `ROAMING_PAUSE` dropdown cleanup, Host-gated `⚙️ Pengaturan Sesi` 5-row dropdown panel (including combined Theme & `Peta Pengamat` selector: `Mati`, `Arwah Saja`, `Arwah & Penonton`), Host-gated `🔊 SFX VC: ON/OFF` toggle backed by non-blocking `VoiceSoundManager` (joins VC silently with `selfDeaf: true`, procedural 48 kHz gothic PCM fallback + custom `assets/sfx/<cue>.{ogg,mp3,wav}` override), ephemeral `Peta Pengamat` view with concise step summary inside `VIEW_PERSONAL_MAP`, `🧪 Dev Test` mode (`/lockstep dev-test` or Lobby button) with heuristic Bot AI seat fill, disabled timers, and manual `⏭️ Next Phase` button, `📖 Panduan Gimmick` ephemeral guide, `⚡ Aksi Khusus` panel (synced chosen destination, Devil stalk missing-target warning, live teammate plans + `<#evilThreadId>` link), Host/Admin gating, `ClientReady` startup VC auto-unmute sweep, in-game DC tracking (`🔌`), and multi-Devil `Ruang Gelap` thread (`>= 2` Devils total; only human Devil IDs passed to `members.add()` and `isBotAi` skipped on graveyard `members.add()` and avatar prefetch).
 
 ## 3. Verified Checks & Test Suites
 - **TypeScript Check (`npm run typecheck`):** Passing (`tsc --noEmit`, 0 errors).
 - **Build (`npm run build`):** Passing (`tsc` compiles cleanly to `dist/`).
-- **Unit & Integration Tests (`npm test` — Vitest):** 9 test files, **33/33 passing**:
+- **Unit & Integration Tests (`npm test` — Vitest):** 10 test files, **37/37 passing**:
   - `tests/engine/botAi.test.ts` (4 tests)
   - `tests/engine/graph.test.ts` (4 tests)
   - `tests/engine/simulation.test.ts` (5 tests)
@@ -38,8 +38,9 @@
   - `tests/renderer/mapRenderer.test.ts` (1 test)
   - `tests/discord/permissions.test.ts` (2 tests)
   - `tests/discord/voiceManager.test.ts` (2 tests)
-  - `tests/discord/gameController.test.ts` (3 tests)
-  - `tests/discord/interactions.test.ts` (8 tests)
+  - `tests/discord/soundManager.test.ts` (2 tests)
+  - `tests/discord/gameController.test.ts` (4 tests)
+  - `tests/discord/interactions.test.ts` (9 tests)
 - **Visual Render Harness (`npm run test:render`):** Passing and visually inspected via `read_file` (Diegetic Gothic quality, zero PFP/room-label overlap including `Fajar` vs `R. Tanah`, zero tofu boxes on wax-seal emblems, well under `450 KB` map / `100 KB` card budgets):
   - `public.webp`: `78.8 KB`
   - `good_player.webp`: `81.5 KB`

@@ -52,6 +52,7 @@ import { AvatarCache } from '../renderer/avatarCache.js';
 import { RoundRenderCache } from '../renderer/cache.js';
 import type { DashboardManager } from './dashboardManager.js';
 import type { GuildStore } from './guildStore.js';
+import type { SfxCue, VoiceSoundManager } from './soundManager.js';
 import type { PrivateThreadManager } from './threadManager.js';
 import type { VoiceManager } from './voiceManager.js';
 
@@ -106,9 +107,29 @@ export class GameController {
     private readonly store: GuildStore,
     private readonly dashboard: DashboardManager,
     private readonly voice: VoiceManager,
-    private readonly threads: PrivateThreadManager
+    private readonly threads: PrivateThreadManager,
+    private readonly sound?: VoiceSoundManager
   ) {
     this.map = loadDefaultMap();
+  }
+
+  private playPhaseSfx(guildId: string, session: GuildSession, cue: SfxCue): void {
+    if (!this.sound || !session.state.config.voiceSfxEnabled) return;
+    this.sound.playCue(guildId, cue);
+  }
+
+  private connectAndPlaySfx(
+    guild: Guild,
+    voiceChannelId: string,
+    session: GuildSession,
+    cue: SfxCue
+  ): void {
+    if (!this.sound || !session.state.config.voiceSfxEnabled) return;
+    void this.sound.joinChannel(guild, voiceChannelId).then((ok) => {
+      if (ok) {
+        this.playPhaseSfx(guild.id, session, cue);
+      }
+    });
   }
 
   public onGameOver(cb: (guildId: string, result: GameResult) => void): void {
@@ -222,6 +243,7 @@ export class GameController {
       existing.disconnectedPlayerIds.clear();
     }
 
+    this.sound?.leaveChannel(guild.id);
     await this.threads.archiveAndReset(guild.id);
     await this.voice.unmuteAllInChannel(guild, binding.voiceChannelId);
 
@@ -513,6 +535,7 @@ export class GameController {
     });
 
     session.lastMuteFailures = await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
+    this.connectAndPlaySfx(guild, binding.voiceChannelId, session, 'briefing');
 
     this.clearTimer(session);
     if (!session.devTest.enabled) {
@@ -552,6 +575,7 @@ export class GameController {
       await this.preparePublicRoamingOverview(session);
       await this.threads.setEvilThreadLocked(guild.id, false);
       session.lastMuteFailures = await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
+      this.playPhaseSfx(guild.id, session, 'roaming_start');
       this.scheduleRoamingStepTimer(guild, session);
       await this.refreshDashboard(guild);
     } finally {
@@ -731,6 +755,7 @@ export class GameController {
 
       if (!enteredMeeting) {
         session.drafts.clear();
+        this.playPhaseSfx(guild.id, session, 'roaming_step');
         this.scheduleRoamingStepTimer(guild, session);
         await this.refreshDashboard(guild);
         return;
@@ -755,6 +780,11 @@ export class GameController {
 
       await this.threads.setEvilThreadLocked(guild.id, true);
       session.lastMuteFailures = await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
+      this.playPhaseSfx(
+        guild.id,
+        session,
+        (cycleReport?.corpseDiscoveries.length ?? 0) > 0 ? 'corpse_found' : 'day_report'
+      );
 
       if (!session.devTest.enabled) {
         const reportMs = session.state.config.dayReportDurationSeconds * 1000;
@@ -778,6 +808,7 @@ export class GameController {
 
     this.clearTimer(session);
     session.state = enterDiscussionVote(session.state);
+    this.playPhaseSfx(guild.id, session, 'vote_open');
 
     if (!session.devTest.enabled) {
       const voteMs = session.state.config.discussionVoteDurationSeconds * 1000;
@@ -846,6 +877,7 @@ export class GameController {
         resolution,
         themeTitle: theme.title
       });
+      this.playPhaseSfx(guild.id, session, 'vote_verdict');
 
       if (!session.devTest.enabled) {
         const verdictMs = session.state.config.voteResultDurationSeconds * 1000;
@@ -943,6 +975,7 @@ export class GameController {
       await this.preparePublicRoamingOverview(session);
       await this.threads.setEvilThreadLocked(guild.id, false);
       session.lastMuteFailures = await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
+      this.playPhaseSfx(guild.id, session, 'roaming_start');
       this.scheduleRoamingStepTimer(guild, session);
       await this.refreshDashboard(guild);
     } finally {
@@ -966,6 +999,12 @@ export class GameController {
         subtext: winInfo.winSubtext,
         themeTitle: theme.title
       });
+      this.playPhaseSfx(
+        guild.id,
+        session,
+        session.state.result.winnerFaction === 'GOOD' ? 'gameover_good' : 'gameover_evil'
+      );
+      this.sound?.scheduleLeave(guild.id, 4000);
     }
     session.lastMuteFailures = [];
     await this.voice.unmuteAllInChannel(guild, voiceChannelId);
@@ -982,6 +1021,7 @@ export class GameController {
   }
 
   public async shutdownAll(client: Client): Promise<void> {
+    this.sound?.leaveAll();
     for (const [guildId, session] of this.sessions.entries()) {
       this.clearTimer(session);
       const binding = this.store.get(guildId);

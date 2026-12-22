@@ -5,6 +5,7 @@ import type { GuildStore } from '../../src/discord/guildStore.js';
 import type { DashboardManager } from '../../src/discord/dashboardManager.js';
 import type { VoiceManager } from '../../src/discord/voiceManager.js';
 import type { PrivateThreadManager } from '../../src/discord/threadManager.js';
+import type { SfxCue, VoiceSoundManager } from '../../src/discord/soundManager.js';
 import type { GameResult } from '../../src/engine/types.js';
 
 function createHarness(playerCount = 4) {
@@ -67,7 +68,27 @@ function createHarness(playerCount = 4) {
     }
   } as unknown as Guild;
 
-  const controller = new GameController(store, dashboard, voice, threads);
+  const sfxCalls: string[] = [];
+  const sound = {
+    joinChannel: vi.fn(async () => {
+      sfxCalls.push('join');
+      return true;
+    }),
+    playCue: vi.fn((_gid: string, cue: SfxCue) => {
+      sfxCalls.push(`cue:${cue}`);
+    }),
+    scheduleLeave: vi.fn(() => {
+      sfxCalls.push('scheduleLeave');
+    }),
+    leaveChannel: vi.fn(() => {
+      sfxCalls.push('leave');
+    }),
+    leaveAll: vi.fn(() => {
+      sfxCalls.push('leaveAll');
+    })
+  } as unknown as VoiceSoundManager;
+
+  const controller = new GameController(store, dashboard, voice, threads, sound);
 
   return {
     controller,
@@ -75,6 +96,8 @@ function createHarness(playerCount = 4) {
     dashboard,
     voice,
     threads,
+    sound,
+    sfxCalls,
     eventsOrder,
     setDashboardDelay: (ms: number) => {
       dashboardDelayMs = ms;
@@ -262,5 +285,75 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
       expect(session.state.phase).toBe('ROAMING_STEP');
       expect(session.state.cycle).toBe(2);
     }
+  });
+
+  it('plays phase SFX cues in sequence and skips voice join/play when voiceSfxEnabled is false', async () => {
+    vi.useFakeTimers();
+    const { controller, guild, sfxCalls, sound } = createHarness(4);
+
+    // Disabled mode -> zero join/play calls
+    await controller.openOrResetLobby(guild);
+    await controller.updateLobbySettings(guild, { voiceSfxEnabled: false });
+    await controller.startMatch(guild);
+    await Promise.resolve();
+    expect(sound.joinChannel).not.toHaveBeenCalled();
+    expect(sound.playCue).not.toHaveBeenCalled();
+
+    // Enabled mode -> plays cues across lifecycle and schedules leave on GAME_OVER
+    sfxCalls.length = 0;
+    await controller.openOrResetLobby(guild);
+    await controller.updateLobbySettings(guild, { voiceSfxEnabled: true });
+    await controller.startMatch(guild);
+    await Promise.resolve();
+    await controller.enterRoamingFromBriefingPhase(guild);
+
+    const session = controller.getSession('g1')!;
+    vi.spyOn(session.renderCache, 'preRenderStep').mockImplementation(async () => {
+      (session.renderCache as unknown as { publicBuffer: Buffer }).publicBuffer = Buffer.from('webp');
+    });
+    vi.spyOn(session.renderCache, 'preRenderCorpseCard').mockImplementation(async () => undefined);
+    vi.spyOn(session.renderCache, 'preRenderVoteVerdictCard').mockImplementation(async () => undefined);
+
+    for (const id of ['u1', 'u2', 'u3', 'u4']) {
+      await controller.submitRoamingChoice(guild, id, 'f1_lounge');
+    }
+    // Step 1 -> Step 2
+    await vi.advanceTimersByTimeAsync(session.state.config.roamingStepPauseSeconds * 1000);
+    // Force final step -> DAY_REPORT
+    session.state.step = session.state.config.roamingStepsPerCycle;
+    for (const id of ['u1', 'u2', 'u3', 'u4']) {
+      await controller.submitRoamingChoice(guild, id, 'f1_lounge');
+    }
+    await vi.advanceTimersByTimeAsync(session.state.config.roamingStepPauseSeconds * 1000);
+    await vi.advanceTimersByTimeAsync(session.state.config.dayReportDurationSeconds * 1000);
+
+    // Non-eliminating majority SKIP -> vote_verdict
+    await controller.registerDayVote(guild, 'u1', 'SKIP');
+    await controller.registerDayVote(guild, 'u2', 'SKIP');
+    await controller.registerDayVote(guild, 'u3', 'SKIP');
+
+    expect(sfxCalls).toEqual(
+      expect.arrayContaining([
+        'join',
+        'cue:briefing',
+        'cue:roaming_start',
+        'cue:roaming_step',
+        'cue:vote_open',
+        'cue:vote_verdict'
+      ])
+    );
+
+    // Trigger GAME_OVER -> gameover cue + scheduleLeave
+    session.state.phase = 'DISCUSSION_VOTE';
+    const devilId = Object.values(session.state.players).find((p) => p.faction === 'EVIL')!.id;
+    const goods = Object.values(session.state.players)
+      .filter((p) => p.faction === 'GOOD')
+      .map((p) => p.id);
+    await controller.registerDayVote(guild, goods[0]!, devilId);
+    await controller.registerDayVote(guild, goods[1]!, devilId);
+    await controller.registerDayVote(guild, goods[2]!, devilId);
+
+    expect(sfxCalls).toContain('cue:gameover_good');
+    expect(sfxCalls).toContain('scheduleLeave');
   });
 });

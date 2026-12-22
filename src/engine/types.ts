@@ -88,6 +88,7 @@ export interface GameConfig {
   selectiveTaskRatio: number;
   highRiskTaskCount: number;
   spectatorMapMode: SpectatorMapMode;
+  voiceSfxEnabled: boolean;
   minPlayers: number;
   maxPlayers: number;
   seed?: number;

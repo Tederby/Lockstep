@@ -368,4 +368,38 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     expect(specGetSpy).not.toHaveBeenCalled();
     expect(pubGetSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('gates TOGGLE_VOICE_SFX to Host and flips voiceSfxEnabled via deferUpdate()', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+    const session = controller.getSession('g1')!;
+    expect(session.state.config.voiceSfxEnabled).toBe(true);
+
+    const nonHostBtn = {
+      guild,
+      customId: CUSTOM_IDS.TOGGLE_VOICE_SFX,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(nonHostBtn, controller);
+    expect(nonHostBtn.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('Host Lobby'),
+        flags: MessageFlags.Ephemeral
+      })
+    );
+    expect(session.state.config.voiceSfxEnabled).toBe(true);
+
+    const hostBtn = {
+      guild,
+      customId: CUSTOM_IDS.TOGGLE_VOICE_SFX,
+      user: { id: 'u1' },
+      memberPermissions: null,
+      deferUpdate: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(hostBtn, controller);
+    expect(hostBtn.deferUpdate).toHaveBeenCalledTimes(1);
+    expect(session.state.config.voiceSfxEnabled).toBe(false);
+  });
 });

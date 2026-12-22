@@ -38,6 +38,7 @@ export const CUSTOM_IDS = {
   DEV_TEST_ROLE: 'ls:dev_role',
   DEV_NEXT_PHASE: 'ls:dev_next_phase',
   GIMMICK_GUIDE: 'ls:gimmick_guide',
+  TOGGLE_VOICE_SFX: 'ls:toggle_sfx',
   RESET_LOBBY: 'ls:reset_lobby',
   // Briefing & Persistent
   BRIEFING_READY: 'ls:briefing_ready',
@@ -175,6 +176,7 @@ export class DashboardManager {
               `• Durasi Rapat Awal / Voting: **${state.config.briefingDurationSeconds}d / ${state.config.discussionVoteDurationSeconds}d**`,
               `• Rasio Tugas: **${Math.round(state.config.selectiveTaskRatio * 100)}%** (${state.config.highRiskTaskCount} Risiko Tinggi)`,
               `• Peta Pengamat: **${spectatorModeLabel}**`,
+              `• SFX Voice Channel: **${state.config.voiceSfxEnabled ? 'Aktif' : 'Mati'}**`,
               `• Tema: **${theme.title}**`
             ].join('\n')
           }
@@ -210,6 +212,10 @@ export class DashboardManager {
           .setLabel(theme.ui.buttons.voteTransferHost)
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(activePlayers.length < 2),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.TOGGLE_VOICE_SFX)
+          .setLabel(state.config.voiceSfxEnabled ? '🔊 SFX VC: ON' : '🔇 SFX VC: OFF')
+          .setStyle(state.config.voiceSfxEnabled ? ButtonStyle.Success : ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
           .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)

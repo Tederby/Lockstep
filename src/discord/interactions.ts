@@ -460,6 +460,7 @@ export async function handleButtonInteraction(
     id === CUSTOM_IDS.DEV_TEST_PANEL ||
     id === CUSTOM_IDS.DEV_TEST_TOGGLE ||
     id === CUSTOM_IDS.DEV_NEXT_PHASE ||
+    id === CUSTOM_IDS.TOGGLE_VOICE_SFX ||
     id === CUSTOM_IDS.START_GAME
   ) {
     if (!isManager) {
@@ -475,6 +476,14 @@ export async function handleButtonInteraction(
     await interaction.reply({
       embeds: [buildGimmickGuideEmbed(controller)],
       flags: MessageFlags.Ephemeral
+    });
+    return;
+  }
+
+  if (id === CUSTOM_IDS.TOGGLE_VOICE_SFX) {
+    await interaction.deferUpdate();
+    await controller.updateLobbySettings(guild, {
+      voiceSfxEnabled: !session.state.config.voiceSfxEnabled
     });
     return;
   }
