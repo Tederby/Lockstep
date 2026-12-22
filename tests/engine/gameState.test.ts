@@ -1,151 +1,144 @@
 import { describe, expect, it } from 'vitest';
-import { loadDefaultMap } from '../../src/config/mapLoader.js';
 import { createDefaultConfig } from '../../src/config/defaults.js';
+import { loadDefaultMap } from '../../src/config/mapLoader.js';
 import {
+  advanceFromRoamingPause,
+  advanceFromVoteResult,
   castVote,
   createInitialGameState,
   enterDiscussionVote,
-  getAlivePlayers,
   registerPlayer,
+  resolveCurrentRoamingStep,
   resolveDayVote,
-  resolveNightPhase,
   startGame,
-  submitNightIntent,
-  toggleSpectatorInLobby,
-  unregisterPlayerInLobby
+  startRoamingFromBriefing,
+  submitStepIntent,
+  toggleReadyToRoam,
+  unregisterPlayerInLobby,
+  voteTransferHost
 } from '../../src/engine/gameState.js';
 
-describe('Lockstep Game State Machine, Voting & Win Conditions', () => {
+describe('Lockstep v2 GameState Machine & Host Lobby', () => {
   const map = loadDefaultMap();
 
-  function setupFourPlayerGame(seed = 1337) {
-    const config = createDefaultConfig({
-      evilCount: 1,
-      night1NoKill: true,
-      minPlayers: 4,
-      seed
-    });
-    let state = createInitialGameState(config, map, seed);
-    state = registerPlayer(state, 'u1', 'Alice', map.hubNodeId);
-    state = registerPlayer(state, 'u2', 'Bob', map.hubNodeId);
-    state = registerPlayer(state, 'u3', 'Chika', map.hubNodeId);
-    state = registerPlayer(state, 'u4', 'Dito', map.hubNodeId);
-    state = registerPlayer(state, 'spec1', 'Penonton', map.hubNodeId);
-    state = toggleSpectatorInLobby(state, 'spec1');
-    return startGame(state, map, { seed });
-  }
+  it('assigns host to first active player, auto-handoffs on leave, and supports AFK transfer vote', () => {
+    let state = createInitialGameState(createDefaultConfig(), map, 123);
+    state = registerPlayer(state, 'p1', 'Alice', map.hubNodeId);
+    state = registerPlayer(state, 'p2', 'Bob', map.hubNodeId);
+    state = registerPlayer(state, 'p3', 'Citra', map.hubNodeId);
+    state = registerPlayer(state, 'p4', 'Dito', map.hubNodeId);
+    expect(state.hostId).toBe('p1');
 
-  it('enforces LOBBY join/leave/spectator rules and Night 1 No-Kill', () => {
-    const config = createDefaultConfig({ minPlayers: 4 });
-    let state = createInitialGameState(config, map, 99);
-    state = registerPlayer(state, 'u1', 'Alice', map.hubNodeId);
-    state = registerPlayer(state, 'u2', 'Bob', map.hubNodeId);
-    state = unregisterPlayerInLobby(state, 'u2');
-    expect(state.playerOrder).toEqual(['u1']);
+    // Vote transfer host (majority of 4 = 3)
+    let tv = voteTransferHost(state, 'p2', 'p3');
+    state = tv.state;
+    expect(tv.transferred).toBe(false);
+    tv = voteTransferHost(state, 'p3', 'p3');
+    state = tv.state;
+    expect(tv.transferred).toBe(false);
+    tv = voteTransferHost(state, 'p4', 'p3');
+    state = tv.state;
+    expect(tv.transferred).toBe(true);
+    expect(state.hostId).toBe('p3');
 
-    let started = setupFourPlayerGame(1337);
-    expect(started.phase).toBe('NIGHT_PREP');
-    expect(started.round).toBe(1);
-    expect(started.players['spec1']?.spectator).toBe(true);
-    expect(getAlivePlayers(started)).toHaveLength(4);
-
-    // Even if killer attempts to submit a kill target on Night 1 with night1NoKill=true, it is stripped
-    const killer = getAlivePlayers(started).find((p) => p.faction === 'EVIL')!;
-    const victim = getAlivePlayers(started).find((p) => p.faction === 'GOOD')!;
-    started = submitNightIntent(
-      started,
-      { playerId: killer.id, standbyRoomId: 'f2_atelier', killTargetId: victim.id },
-      map
-    );
-    expect(started.nightIntents[killer.id]?.killTargetId).toBeUndefined();
-
-    const { state: dayState, simulation } = resolveNightPhase(started, map);
-    expect(simulation.deaths).toHaveLength(0);
-    expect(dayState.phase).toBe('DAY_REPORT');
+    // Leaving lobby auto-handoffs host
+    state = unregisterPlayerInLobby(state, 'p3');
+    expect(state.hostId).not.toBe('p3');
+    expect(state.hostId).toBe('p1');
   });
 
-  it('resolves Day voting with strict majority lock-in and triggers Good Win when last Evil is executed', () => {
-    let state = setupFourPlayerGame(1337);
-    ({ state } = resolveNightPhase(state, map));
-    state = enterDiscussionVote(state);
-
-    const alive = getAlivePlayers(state);
-    const killer = alive.find((p) => p.faction === 'EVIL')!;
-    const goods = alive.filter((p) => p.faction === 'GOOD');
-
-    // 4 alive -> majority threshold is 3 votes
-    let maj = false;
-    ({ state, majorityReached: maj } = castVote(state, goods[0]!.id, killer.id));
-    expect(maj).toBe(false);
-    ({ state, majorityReached: maj } = castVote(state, goods[1]!.id, killer.id));
-    expect(maj).toBe(false);
-    ({ state, majorityReached: maj } = castVote(state, goods[2]!.id, killer.id));
-    expect(maj).toBe(true);
-
-    const { state: afterVote, resolution } = resolveDayVote(state, map, {
-      nowIso: '2026-12-22T00:00:00.000Z'
-    });
-    expect(resolution.executedPlayerId).toBe(killer.id);
-    expect(resolution.reason).toBe('majority_execution');
-    expect(afterVote.phase).toBe('GAME_OVER');
-    expect(afterVote.result?.winnerFaction).toBe('GOOD');
-    expect(afterVote.result?.reason).toBe('all_evil_eliminated');
-  });
-
-  it('triggers Evil Win when Evil reaches parity (aliveEvil >= aliveGood) and enforces Medic consecutive-night restriction', () => {
-    let state = setupFourPlayerGame(2026);
-    const alive = getAlivePlayers(state);
-    const medic = alive.find((p) => p.role === 'medic')!;
-    const killer = alive.find((p) => p.role === 'killer')!;
-    const otherGood = alive.find((p) => p.faction === 'GOOD' && p.id !== medic.id)!;
-
-    // Night 1: Medic protects otherGood
-    state = submitNightIntent(
-      state,
-      { playerId: medic.id, standbyRoomId: 'f1_infirmary', protectTargetId: otherGood.id },
-      map
+  it('runs BRIEFING_MEETING -> ROAMING_STEP/PAUSE -> DAY_REPORT -> DISCUSSION_VOTE -> VOTE_RESULT -> next Cycle', () => {
+    let state = createInitialGameState(
+      createDefaultConfig({ roamingStepsPerCycle: 2, evilCount: 1 }),
+      map,
+      77
     );
-    ({ state } = resolveNightPhase(state, map));
-    expect(state.players[medic.id]?.lastProtectedTargetId).toBe(otherGood.id);
-
-    // Day 1: Tie vote -> no execution -> Night 2
-    state = enterDiscussionVote(state);
-    ({ state } = castVote(state, medic.id, killer.id));
-    ({ state } = castVote(state, killer.id, medic.id));
-    const { state: night2, resolution } = resolveDayVote(state, map);
-    expect(resolution.reason).toBe('tie_no_execution');
-    expect(night2.phase).toBe('NIGHT_ACTION');
-    expect(night2.round).toBe(2);
-
-    // Night 2: Medic tries to protect otherGood again -> rejected by rule!
-    let nextNight2 = submitNightIntent(
-      night2,
-      { playerId: medic.id, standbyRoomId: 'f1_infirmary', protectTargetId: otherGood.id },
-      map
-    );
-    expect(nextNight2.nightIntents[medic.id]?.protectTargetId).toBeUndefined();
-
-    // Killer kills otherGood on Night 2 (1 Evil vs 2 Good left -> still continues to Day 2)
-    nextNight2 = submitNightIntent(
-      nextNight2,
-      { playerId: killer.id, standbyRoomId: 'f1_dining_hall', killTargetId: otherGood.id },
-      map
-    );
-    const { state: day2 } = resolveNightPhase(nextNight2, map);
-    expect(day2.phase).toBe('DAY_REPORT');
-
-    // Day 2: Execute a Good player -> 1 Evil vs 1 Good -> Evil Parity Win!
-    let vote2 = enterDiscussionVote(day2);
-    const aliveDay2 = getAlivePlayers(vote2);
-    const goodToVoteOut = aliveDay2.find((p) => p.faction === 'GOOD')!;
-    for (const voter of aliveDay2) {
-      if (voter.id !== goodToVoteOut.id) {
-        ({ state: vote2 } = castVote(vote2, voter.id, goodToVoteOut.id));
-      }
+    for (const [id, name] of [
+      ['p1', 'A'],
+      ['p2', 'B'],
+      ['p3', 'C'],
+      ['p4', 'D']
+    ] as const) {
+      state = registerPlayer(state, id, name, map.hubNodeId);
     }
-    const { state: ended } = resolveDayVote(vote2, map);
-    expect(ended.phase).toBe('GAME_OVER');
-    expect(ended.result?.winnerFaction).toBe('EVIL');
-    expect(ended.result?.reason).toBe('evil_parity_reached');
+
+    state = startGame(state, map, { seed: 77 });
+    expect(state.phase).toBe('BRIEFING_MEETING');
+    expect(state.cycle).toBe(1);
+    expect(Object.values(state.players).every((p) => p.currentRoom === 'f1_courtroom')).toBe(true);
+
+    // Toggle ready & enter roaming
+    state = toggleReadyToRoam(state, 'p1');
+    state = startRoamingFromBriefing(state);
+    expect(state.phase).toBe('ROAMING_STEP');
+    expect(state.step).toBe(1);
+
+    // Step 1 -> Pause -> Step 2 -> Pause -> Forced Return -> DAY_REPORT
+    for (const id of ['p1', 'p2', 'p3', 'p4']) {
+      state = submitStepIntent(state, { playerId: id, destinationRoomId: 'f1_lounge' }, map);
+    }
+    state = resolveCurrentRoamingStep(state, map).state;
+    expect(state.phase).toBe('ROAMING_PAUSE');
+
+    const adv1 = advanceFromRoamingPause(state, map);
+    state = adv1.state;
+    expect(adv1.enteredMeeting).toBe(false);
+    expect(state.phase).toBe('ROAMING_STEP');
+    expect(state.step).toBe(2);
+
+    for (const id of ['p1', 'p2', 'p3', 'p4']) {
+      state = submitStepIntent(state, { playerId: id, destinationRoomId: 'f1_parlor' }, map);
+    }
+    state = resolveCurrentRoamingStep(state, map).state;
+    const adv2 = advanceFromRoamingPause(state, map);
+    state = adv2.state;
+    expect(adv2.enteredMeeting).toBe(true);
+    expect(state.phase).toBe('DAY_REPORT');
+    expect(Object.values(state.players).every((p) => p.currentRoom === 'f1_courtroom')).toBe(true);
+
+    // Anonymous voting -> VOTE_RESULT pause (not immediate roaming!)
+    state = enterDiscussionVote(state);
+    state = castVote(state, 'p1', 'SKIP').state;
+    state = castVote(state, 'p2', 'SKIP').state;
+    const third = castVote(state, 'p3', 'SKIP');
+    state = third.state;
+    expect(third.majorityReached).toBe(true);
+
+    const voteOut = resolveDayVote(state);
+    state = voteOut.state;
+    expect(state.phase).toBe('VOTE_RESULT');
+    expect(state.lastVoteByVoter['p1']).toBe('SKIP');
+
+    state = advanceFromVoteResult(state, map);
+    expect(state.phase).toBe('ROAMING_STEP');
+    expect(state.cycle).toBe(2);
+    expect(state.step).toBe(1);
+    expect(state.cycleKillUsed).toBe(false);
+  });
+
+  it('reaches GAME_OVER when Devil is voted out', () => {
+    let state = createInitialGameState(createDefaultConfig({ evilCount: 1 }), map, 88);
+    for (const id of ['p1', 'p2', 'p3', 'p4']) {
+      state = registerPlayer(state, id, id.toUpperCase(), map.hubNodeId);
+    }
+    state = startGame(state, map, { seed: 88 });
+    state = startRoamingFromBriefing(state);
+    state = resolveCurrentRoamingStep(state, map).state;
+    state = { ...state, step: state.config.roamingStepsPerCycle };
+    state = advanceFromRoamingPause(state, map).state;
+    state = enterDiscussionVote(state);
+
+    const devilId = Object.values(state.players).find((p) => p.faction === 'EVIL')!.id;
+    const goods = Object.values(state.players)
+      .filter((p) => p.faction === 'GOOD')
+      .map((p) => p.id);
+
+    state = castVote(state, goods[0]!, devilId).state;
+    state = castVote(state, goods[1]!, devilId).state;
+    state = castVote(state, goods[2]!, devilId).state;
+
+    const end = resolveDayVote(state).state;
+    expect(end.phase).toBe('GAME_OVER');
+    expect(end.result?.winnerFaction).toBe('GOOD');
   });
 });

@@ -1,21 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { getSelectableNodes, loadDefaultMap, validateMapDefinition } from '../../src/config/mapLoader.js';
+import { ROOM_GIMMICKS } from '../../src/config/gimmicks.js';
 import { buildMultiWaypointPath, findShortestPath } from '../../src/engine/graph.js';
 import type { MapDefinition } from '../../src/engine/types.js';
 
-describe('Authentic 3-Floor Manosaba Graph & Map Integrity', () => {
-  it('loads and validates the 3-floor + exterior Manosaba map (24 selectable rooms <= Discord 25 limit)', () => {
+describe('Authentic 3-Floor Manosaba Graph & Gimmick Integrity (v2)', () => {
+  it('loads and validates hub = f1_courtroom, 24 selectable rooms (<= 24 so + STAY fits 25 Discord limit), and all gimmicks', () => {
     const map = loadDefaultMap();
-    expect(map.hubNodeId).toBe('f1_entrance_hall');
+    expect(map.hubNodeId).toBe('f1_courtroom');
     const selectable = getSelectableNodes(map);
     expect(selectable.length).toBe(24);
-    expect(selectable.length).toBeLessThanOrEqual(25);
-    expect(selectable.some((n) => n.id === 'ext_front_yard' && n.isOutdoor)).toBe(true);
-    expect(selectable.some((n) => n.id === 'ext_warehouse' && n.isOutdoor)).toBe(true);
-    expect(selectable.some((n) => n.id === 'ext_sunroom' && n.isOutdoor)).toBe(true);
-    expect(selectable.some((n) => n.id === 'ext_fire_room' && n.isOutdoor)).toBe(true);
-    expect(selectable.some((n) => n.id === 'ext_water_room' && n.isOutdoor)).toBe(true);
-    expect(selectable.some((n) => n.id === 'ext_earth_room' && n.isOutdoor)).toBe(true);
+    expect(selectable.length + 1).toBeLessThanOrEqual(25);
+    expect(Object.keys(ROOM_GIMMICKS)).toHaveLength(8);
     expect(() => validateMapDefinition(map)).not.toThrow();
   });
 
@@ -64,9 +60,8 @@ describe('Authentic 3-Floor Manosaba Graph & Map Integrity', () => {
     expect(() => validateMapDefinition(outdoorWall)).toThrow(/indoor-only/i);
   });
 
-  it('computes deterministic cross-floor BFS shortest paths through staircases and doorways', () => {
+  it('computes deterministic cross-floor BFS shortest paths', () => {
     const map = loadDefaultMap();
-    // B1F Blok Sel -> 2F Atelier Noa: climbs B1F stairs -> 1F Lorong Sidang -> Lobi Utama -> 2F stairs -> Aula 2F -> Koridor Selatan 2F -> Atelier Noa
     const path = findShortestPath(map, 'b1f_cell_block', 'f2_atelier');
     expect(path).toEqual([
       'b1f_cell_block',
@@ -77,13 +72,15 @@ describe('Authentic 3-Floor Manosaba Graph & Map Integrity', () => {
       'f2_south_corridor',
       'f2_atelier'
     ]);
-
-    expect(findShortestPath(map, 'f2_library', 'f2_library')).toEqual(['f2_library']);
+    expect(findShortestPath(map, 'f1_courtroom', 'f1_courtroom')).toEqual(['f1_courtroom']);
   });
 
   it('builds multi-waypoint paths without duplicating junction nodes', () => {
     const map = loadDefaultMap();
-    const path = buildMultiWaypointPath(map, ['b1f_cell_block', 'b1f_landing', 'b1f_incinerator']);
-    expect(path).toEqual(['b1f_cell_block', 'b1f_landing', 'b1f_incinerator']);
+    expect(buildMultiWaypointPath(map, ['b1f_cell_block', 'b1f_landing', 'b1f_incinerator'])).toEqual([
+      'b1f_cell_block',
+      'b1f_landing',
+      'b1f_incinerator'
+    ]);
   });
 });

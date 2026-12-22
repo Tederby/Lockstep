@@ -1,4 +1,5 @@
 import rawMap from './map.json' with { type: 'json' };
+import { ROOM_GIMMICKS } from './gimmicks.js';
 import type { MapDefinition, MapNode } from '../engine/types.js';
 
 export function getSelectableNodes(map: MapDefinition): MapNode[] {
@@ -83,5 +84,11 @@ export function validateMapDefinition(map: MapDefinition): void {
 export function loadDefaultMap(): MapDefinition {
   const map = rawMap as MapDefinition;
   validateMapDefinition(map);
+  const nodeIds = new Set(map.nodes.map((n) => n.id));
+  for (const gimmick of Object.values(ROOM_GIMMICKS)) {
+    if (!nodeIds.has(gimmick.roomId)) {
+      throw new Error(`Room gimmick "${gimmick.id}" references unknown node: ${gimmick.roomId}`);
+    }
+  }
   return map;
 }

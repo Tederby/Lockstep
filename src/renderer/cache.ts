@@ -1,42 +1,58 @@
-import type { MapDefinition, NightSimulationResult, PlayerState } from '../engine/types.js';
+import type {
+  CorpseDiscoveryEvent,
+  GameResult,
+  MapDefinition,
+  MissingPlayerNotice,
+  PlayerState,
+  StepSimulationResult,
+  VoteResolution
+} from '../engine/types.js';
 import {
   renderEvilTacticalMap,
   renderGoodPersonalMap,
   renderPublicMap,
   type RenderMapOptions
 } from './mapRenderer.js';
+import {
+  renderBriefingCard,
+  renderCorpseEventCard,
+  renderGameOverCard,
+  renderVoteVerdictCard
+} from './eventCards.js';
 import type { AvatarCache } from './avatarCache.js';
 
 export const MAX_RECOMMENDED_BUFFER_BYTES = 450 * 1024; // 450 KB target for fast mobile loading
+export const MAX_EVENT_CARD_BYTES = 100 * 1024; // 100 KB target for compact event cards
 
 /**
- * Per-round in-memory RAM cache for pre-rendered 3-floor composite WebP/PNG buffers.
- * Enforces the Discord 3-second interaction latency invariant:
- * ALL buffers are generated during the Night -> Day transition and served directly from RAM.
+ * Per-step in-memory RAM cache for pre-rendered 3-floor composite WebP folios and Event Cards.
+ * Strictly enforces Discord's 3-second interaction deadline: zero rendering inside click handlers.
  */
 export class RoundRenderCache {
-  private roundNumber: number | null = null;
+  private cycleNumber: number | null = null;
+  private stepNumber: number | null = null;
   private publicBuffer: Buffer | null = null;
+  private eventCardBuffer: Buffer | null = null;
   private playerBuffers = new Map<string, Buffer>();
   private format: 'webp' | 'png' = 'webp';
 
-  public async preRenderRound(
+  public async preRenderStep(
     map: MapDefinition,
-    simulation: NightSimulationResult,
+    simulation: StepSimulationResult,
     players: Record<string, PlayerState>,
     options: Omit<RenderMapOptions, 'playerDisplayName'> & { avatarCache?: AvatarCache } = {}
   ): Promise<void> {
-    this.clear();
-    this.roundNumber = simulation.round;
+    this.publicBuffer = null;
+    this.playerBuffers.clear();
+    this.cycleNumber = simulation.cycle;
+    this.stepNumber = simulation.step;
     this.format = options.format ?? 'webp';
 
-    const tasks: Array<Promise<void>> = [];
-
-    tasks.push(
+    const tasks: Array<Promise<void>> = [
       renderPublicMap(map, simulation.publicIntel, options).then((buf) => {
         this.publicBuffer = buf;
       })
-    );
+    ];
 
     for (const [playerId, goodIntel] of Object.entries(simulation.goodIntelByPlayer)) {
       const displayName = players[playerId]?.displayName ?? playerId;
@@ -49,10 +65,10 @@ export class RoundRenderCache {
       );
     }
 
-    for (const [playerId, evilIntel] of Object.entries(simulation.evilIntelByPlayer)) {
+    for (const [playerId, devilIntel] of Object.entries(simulation.devilIntelByPlayer)) {
       const displayName = players[playerId]?.displayName ?? playerId;
       tasks.push(
-        renderEvilTacticalMap(map, evilIntel, { ...options, playerDisplayName: displayName }).then(
+        renderEvilTacticalMap(map, devilIntel, { ...options, playerDisplayName: displayName }).then(
           (buf) => {
             this.playerBuffers.set(playerId, buf);
           }
@@ -63,16 +79,91 @@ export class RoundRenderCache {
     await Promise.all(tasks);
   }
 
+  public async preRenderOverviewPublicMap(
+    map: MapDefinition,
+    params: {
+      cycle: number;
+      step: number;
+      activeTaskCount: number;
+      discoveredTkpRoomIds: string[];
+      activeBlackoutNodeIds: string[];
+      corpseNamesByRoom?: Record<string, string>;
+      themeTitle?: string;
+    }
+  ): Promise<void> {
+    this.format = 'webp';
+    this.publicBuffer = await renderPublicMap(
+      map,
+      {
+        cycle: params.cycle,
+        step: params.step,
+        isForcedReturn: false,
+        discoveredTkpRoomIds: params.discoveredTkpRoomIds,
+        activeBlackoutNodeIds: params.activeBlackoutNodeIds,
+        activeTaskCount: params.activeTaskCount,
+        corpseDiscoveries: [],
+        missingNotices: [],
+        abandonedAnomalies: []
+      },
+      { themeTitle: params.themeTitle, corpseNamesByRoom: params.corpseNamesByRoom, format: 'webp' }
+    );
+  }
+
+  public async preRenderBriefingCard(params: {
+    cycle: number;
+    activeTaskCount: number;
+    highRiskCount: number;
+    themeTitle?: string;
+  }): Promise<void> {
+    this.eventCardBuffer = await renderBriefingCard(params);
+  }
+
+  public async preRenderCorpseCard(params: {
+    cycle: number;
+    discoveries: readonly CorpseDiscoveryEvent[];
+    missingNotices: readonly MissingPlayerNotice[];
+    roomNameLookup: (roomId: string) => string;
+    themeTitle?: string;
+  }): Promise<void> {
+    this.eventCardBuffer = await renderCorpseEventCard(params);
+  }
+
+  public async preRenderVoteVerdictCard(params: {
+    cycle: number;
+    resolution: VoteResolution;
+    themeTitle?: string;
+  }): Promise<void> {
+    this.eventCardBuffer = await renderVoteVerdictCard(params);
+  }
+
+  public async preRenderGameOverCard(params: {
+    result: GameResult;
+    factionName: string;
+    headline: string;
+    subtext: string;
+    themeTitle?: string;
+  }): Promise<void> {
+    this.eventCardBuffer = await renderGameOverCard(params);
+  }
+
   public getFormat(): 'webp' | 'png' {
     return this.format;
   }
 
-  public getRound(): number | null {
-    return this.roundNumber;
+  public getCycle(): number | null {
+    return this.cycleNumber;
+  }
+
+  public getStep(): number | null {
+    return this.stepNumber;
   }
 
   public getPublicMap(): Buffer | null {
     return this.publicBuffer;
+  }
+
+  public getEventCard(): Buffer | null {
+    return this.eventCardBuffer;
   }
 
   public getPlayerMap(playerId: string): Buffer | null {
@@ -84,8 +175,10 @@ export class RoundRenderCache {
   }
 
   public clear(): void {
-    this.roundNumber = null;
+    this.cycleNumber = null;
+    this.stepNumber = null;
     this.publicBuffer = null;
+    this.eventCardBuffer = null;
     this.playerBuffers.clear();
   }
 }

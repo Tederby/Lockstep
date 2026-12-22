@@ -34,7 +34,7 @@ export function buildSlashCommands() {
 
   const controlCmd = new SlashCommandBuilder()
     .setName('lockstep')
-    .setDescription('Kontrol sesi Lobby Lockstep (tidak dipakai saat aksi malam).')
+    .setDescription('Kontrol sesi Lobby Lockstep (khusus Host Lobby / Admin).')
     .addSubcommand((sub) =>
       sub.setName('lobby').setDescription('Buka atau reset Lobby di Dashboard Lockstep.')
     )
@@ -92,7 +92,7 @@ export async function handleSetupCommand(
     name: 'papan-kontrol',
     type: ChannelType.GuildText,
     parent: category.id,
-    topic: 'LOCKSTEP Single-Message Dashboard • Semua aksi malam, peta pagi, dan voting ada di sini.',
+    topic: 'LOCKSTEP Single-Message Dashboard • Semua aksi roaming, peta, dan voting ada di sini.',
     permissionOverwrites: buildDashboardTextOverwrites(permCtx),
     reason: 'Lockstep main dashboard channel'
   })) as TextChannel;
@@ -141,6 +141,22 @@ export async function handleLockstepControlCommand(
   }
 
   const sub = interaction.options.getSubcommand();
+  const hasSession = controller.getSession(interaction.guild.id) !== undefined;
+  const canManage = controller.canManageSession(
+    interaction.guild.id,
+    interaction.user.id,
+    interaction.memberPermissions
+  );
+
+  // If no session exists yet, anyone can open `/lockstep lobby` and become Host.
+  if (!canManage && !(sub === 'lobby' && !hasSession)) {
+    await interaction.reply({
+      content: '⛔ Hanya **Host Lobby** atau admin server (`Manage Channels`/`Manage Guild`) yang bisa memakai perintah ini.',
+      flags: MessageFlags.Ephemeral
+    });
+    return;
+  }
+
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (sub === 'lobby') {

@@ -7,7 +7,7 @@ import type { VoiceManager } from '../../src/discord/voiceManager.js';
 import type { PrivateThreadManager } from '../../src/discord/threadManager.js';
 import type { GameResult } from '../../src/engine/types.js';
 
-function createHarness() {
+function createHarness(playerCount = 4) {
   const binding = {
     guildId: 'g1',
     categoryId: 'cat1',
@@ -22,20 +22,16 @@ function createHarness() {
     listAll: vi.fn(() => [binding])
   } as unknown as GuildStore;
 
-  const dashboardCalls: string[] = [];
   let dashboardDelayMs = 0;
   const dashboard = {
-    upsertDashboard: vi.fn(async (_guild: Guild, payload: { state: { phase: string } }) => {
-      if (dashboardDelayMs > 0) {
-        await new Promise((r) => setTimeout(r, dashboardDelayMs));
-      }
-      dashboardCalls.push(payload.state.phase);
+    upsertDashboard: vi.fn(async () => {
+      if (dashboardDelayMs > 0) await new Promise((r) => setTimeout(r, dashboardDelayMs));
       return null;
     })
   } as unknown as DashboardManager;
 
-  const vcMembers = ['u1', 'u2', 'u3', 'u4'].map((id, idx) => ({
-    id,
+  const vcMembers = Array.from({ length: playerCount }, (_, idx) => ({
+    id: `u${idx + 1}`,
     displayName: `Player${idx + 1}`,
     user: { bot: false, tag: `Player${idx + 1}#0001` },
     voice: { channelId: 'vc1', serverMute: false, setMute: vi.fn(async () => undefined) }
@@ -56,8 +52,9 @@ function createHarness() {
 
   const threads = {
     provisionForMatch: vi.fn(async () => ({ evilThread: null, graveyardThread: null })),
+    getEvilThreadId: vi.fn(() => null),
     setEvilThreadLocked: vi.fn(async (_gid: string, locked: boolean) => {
-      eventsOrder.push(`evilThreadLocked:${locked}`);
+      eventsOrder.push(`evilLocked:${locked}`);
     }),
     addEliminatedPlayer: vi.fn(async () => undefined),
     archiveAndReset: vi.fn(async () => undefined)
@@ -79,106 +76,108 @@ function createHarness() {
     voice,
     threads,
     eventsOrder,
-    dashboardCalls,
     setDashboardDelay: (ms: number) => {
       dashboardDelayMs = ms;
     }
   };
 }
 
-describe('GameController Lifecycle, Concurrency & Timers', () => {
+describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it('runs LOBBY -> NIGHT_PREP -> pre-render before Day unmute -> DISCUSSION_VOTE -> majority GAME_OVER', async () => {
+  it('runs BRIEFING_MEETING -> ROAMING_STEP -> ROAMING_PAUSE -> DAY_REPORT -> DISCUSSION_VOTE -> VOTE_RESULT -> next cycle', async () => {
     vi.useFakeTimers();
-    const { controller, guild, voice, eventsOrder } = createHarness();
+    const { controller, guild, eventsOrder } = createHarness(4);
+
+    await controller.openOrResetLobby(guild);
+    const session = controller.getSession('g1')!;
+    expect(session.state.hostId).toBe('u1');
+    expect(controller.canManageSession('g1', 'u1', null)).toBe(true);
+    expect(controller.canManageSession('g1', 'u2', null)).toBe(false);
+
+    const startRes = await controller.startMatch(guild);
+    expect(startRes.ok).toBe(true);
+    expect(session.state.phase).toBe('BRIEFING_MEETING');
+
+    // All 4 click ready -> enters ROAMING_STEP 1
+    for (const id of ['u1', 'u2', 'u3', 'u4']) {
+      await controller.toggleBriefingReady(guild, id);
+    }
+    expect(session.state.phase).toBe('ROAMING_STEP');
+    expect(session.state.step).toBe(1);
+
+    // Track in-game VC disconnect & rejoin
+    const memberU2 = {
+      id: 'u2',
+      displayName: 'Player2',
+      user: { bot: false, tag: 'P2#0001' },
+      voice: { channelId: null, serverMute: false }
+    };
+    await controller.handleVoiceStateUpdate(
+      { channelId: 'vc1', guild, member: memberU2 } as unknown as VoiceState,
+      { channelId: null, guild, member: memberU2 } as unknown as VoiceState
+    );
+    expect(session.disconnectedPlayerIds.has('u2')).toBe(true);
+
+    // Spy on pre-rendering to verify ordering (pre-render BEFORE Day unmute) and avoid native threadpool race under fake timers
+    vi.spyOn(session.renderCache, 'preRenderStep').mockImplementation(async () => {
+      eventsOrder.push('preRenderStep');
+      (session.renderCache as unknown as { publicBuffer: Buffer }).publicBuffer = Buffer.from('webp');
+    });
+    vi.spyOn(session.renderCache, 'preRenderCorpseCard').mockImplementation(async () => {
+      eventsOrder.push('preRenderCorpseCard');
+    });
+    vi.spyOn(session.renderCache, 'preRenderVoteVerdictCard').mockImplementation(async () => {
+      eventsOrder.push('preRenderVoteVerdictCard');
+    });
+
+    // Submit all 4 choices -> ROAMING_PAUSE
+    for (const id of ['u1', 'u2', 'u3', 'u4']) {
+      await controller.submitRoamingChoice(guild, id, 'f1_lounge');
+    }
+    expect(session.state.phase).toBe('ROAMING_PAUSE');
+
+    // Force final step so advancing enters DAY_REPORT
+    session.state.step = session.state.config.roamingStepsPerCycle;
+    await vi.advanceTimersByTimeAsync(session.state.config.roamingStepPauseSeconds * 1000);
+    expect(session.state.phase).toBe('DAY_REPORT');
+    expect(eventsOrder.indexOf('preRenderCorpseCard')).toBeGreaterThan(-1);
+    expect(eventsOrder.indexOf('syncMutes:DAY_REPORT')).toBeGreaterThan(
+      eventsOrder.indexOf('preRenderCorpseCard')
+    );
+
+    // Advance DAY_REPORT -> DISCUSSION_VOTE
+    await vi.advanceTimersByTimeAsync(session.state.config.dayReportDurationSeconds * 1000);
+    expect(session.state.phase).toBe('DISCUSSION_VOTE');
+
+    // Majority SKIP -> enters VOTE_RESULT pause -> advances to Cycle 2 ROAMING_STEP
+    await controller.registerDayVote(guild, 'u1', 'SKIP');
+    await controller.registerDayVote(guild, 'u2', 'SKIP');
+    await controller.registerDayVote(guild, 'u3', 'SKIP');
+    expect(session.state.phase).toBe('VOTE_RESULT');
+
+    await vi.advanceTimersByTimeAsync(session.state.config.voteResultDurationSeconds * 1000);
+    expect(session.state.phase).toBe('ROAMING_STEP');
+    expect(session.state.cycle).toBe(2);
+    expect(session.state.step).toBe(1);
+  });
+
+  it('coalesces concurrent dashboard refreshes and emits GameResult on elimination victory', async () => {
+    const { controller, guild, dashboard, setDashboardDelay } = createHarness(4);
     let finalResult: GameResult | null = null;
     controller.onGameOver((_gid, res) => {
       finalResult = res;
     });
 
     await controller.openOrResetLobby(guild);
-    const session = controller.getSession('g1')!;
-    expect(session.state.phase).toBe('LOBBY');
-    expect(session.state.playerOrder).toHaveLength(4);
-
-    // Start match -> enters NIGHT_PREP (Night 1)
-    const startRes = await controller.startMatch(guild);
-    expect(startRes.ok).toBe(true);
-    expect(session.state.phase).toBe('NIGHT_PREP');
-
-    // Spy on preRenderRound to prove maps are pre-rendered BEFORE Day unmute
-    const preRenderSpy = vi.spyOn(session.renderCache, 'preRenderRound').mockImplementation(async () => {
-      eventsOrder.push('preRenderRound');
-      // Populate minimal public map marker
-      (session.renderCache as unknown as { publicBuffer: Buffer }).publicBuffer = Buffer.from('png');
-    });
-
-    // All 4 alive players lock their night intents -> final submit auto-transitions to DAY_REPORT
-    for (const id of ['u1', 'u2', 'u3', 'u4']) {
-      controller.getOrCreateDraft('g1', id)!.standbyRoomId = 'f2_atelier';
-      await controller.lockPlayerNightIntent(guild, id);
-    }
-
-    expect(session.state.phase).toBe('DAY_REPORT');
-    expect(preRenderSpy).toHaveBeenCalledTimes(1);
-    const preIdx = eventsOrder.indexOf('preRenderRound');
-    const dayUnmuteIdx = eventsOrder.indexOf('syncMutes:DAY_REPORT');
-    expect(preIdx).toBeGreaterThan(-1);
-    expect(dayUnmuteIdx).toBeGreaterThan(preIdx);
-
-    // Advance DAY_REPORT timer (10s default) -> enters DISCUSSION_VOTE
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(session.state.phase).toBe('DISCUSSION_VOTE');
-
-    // Late joiner during IN_GAME becomes Spectator and gets Server-Muted
-    const lateMember = {
-      id: 'late1',
-      displayName: 'LateSpectator',
-      user: { bot: false, tag: 'Late#0001' },
-      voice: { channelId: 'vc1', serverMute: false }
-    };
-    await controller.handleVoiceStateUpdate(
-      { channelId: null, guild, member: lateMember } as unknown as VoiceState,
-      { channelId: 'vc1', guild, member: lateMember } as unknown as VoiceState
-    );
-    expect(session.state.players['late1']?.spectator).toBe(true);
-    expect(voice.setMemberMuteSafe).toHaveBeenCalledWith(
-      lateMember,
-      true,
-      expect.stringContaining('spectator')
-    );
-
-    // Majority votes out the Evil player -> immediate GAME_OVER + GameResult emitted + unmuteAll
-    const evilId = Object.values(session.state.players).find((p) => p.faction === 'EVIL')!.id;
-    const goodIds = Object.values(session.state.players)
-      .filter((p) => p.faction === 'GOOD' && p.alive)
-      .map((p) => p.id);
-
-    await controller.registerDayVote(guild, goodIds[0]!, evilId);
-    await controller.registerDayVote(guild, goodIds[1]!, evilId);
-    const third = await controller.registerDayVote(guild, goodIds[2]!, evilId);
-    expect(third.majorityReached).toBe(true);
-    expect(session.state.phase).toBe('GAME_OVER');
-    expect(finalResult).not.toBeNull();
-    expect((finalResult as unknown as GameResult).winnerFaction).toBe('GOOD');
-    expect(eventsOrder).toContain('unmuteAll');
-  });
-
-  it('coalesces concurrent refreshDashboard calls and blocks mutations during transitioning', async () => {
-    const { controller, guild, dashboard, setDashboardDelay } = createHarness();
-    await controller.openOrResetLobby(guild);
     await controller.startMatch(guild);
-
     const session = controller.getSession('g1')!;
+
     (dashboard.upsertDashboard as ReturnType<typeof vi.fn>).mockClear();
     setDashboardDelay(15);
-
-    // Fire 5 concurrent dashboard refreshes -> coalesced into at most 2 sequential edits (first + 1 coalesced tail)
     await Promise.all([
-      controller.refreshDashboard(guild),
       controller.refreshDashboard(guild),
       controller.refreshDashboard(guild),
       controller.refreshDashboard(guild),
@@ -186,10 +185,19 @@ describe('GameController Lifecycle, Concurrency & Timers', () => {
     ]);
     expect(dashboard.upsertDashboard).toHaveBeenCalledTimes(2);
 
-    // Guard blocks submissions while transitioning is true
-    session.transitioning = true;
-    const locked = await controller.lockPlayerNightIntent(guild, 'u1');
-    expect(locked).toBe(false);
-    session.transitioning = false;
+    // Jump cleanly to voting and vote out Devil
+    session.state.phase = 'DISCUSSION_VOTE';
+    const devilId = Object.values(session.state.players).find((p) => p.faction === 'EVIL')!.id;
+    const goods = Object.values(session.state.players)
+      .filter((p) => p.faction === 'GOOD')
+      .map((p) => p.id);
+
+    await controller.registerDayVote(guild, goods[0]!, devilId);
+    await controller.registerDayVote(guild, goods[1]!, devilId);
+    await controller.registerDayVote(guild, goods[2]!, devilId);
+
+    expect(session.state.phase).toBe('GAME_OVER');
+    expect(finalResult).not.toBeNull();
+    expect((finalResult as unknown as GameResult).winnerFaction).toBe('GOOD');
   });
 });

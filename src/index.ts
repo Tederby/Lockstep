@@ -5,7 +5,6 @@ async function main(): Promise<void> {
   const token = process.env['DISCORD_TOKEN'];
   const clientId = process.env['DISCORD_CLIENT_ID'];
   const guildId = process.env['DISCORD_GUILD_ID'] || undefined;
-  const baseMapPath = process.env['LOCKSTEP_BASE_MAP_PATH'] || 'assets/map-base.png';
 
   if (!token || !clientId) {
     console.error(
@@ -14,9 +13,9 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  await registerSlashCommands({ token, clientId, guildId, baseMapPath });
+  await registerSlashCommands({ token, clientId, guildId });
 
-  const { client, shutdown } = createLockstepBot({ token, clientId, guildId, baseMapPath });
+  const { client, shutdown } = createLockstepBot({ token, clientId, guildId });
 
   let shuttingDown = false;
   const handleSignal = (signal: string) => {

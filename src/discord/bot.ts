@@ -22,7 +22,6 @@ export interface BotEnvConfig {
   token: string;
   clientId: string;
   guildId?: string;
-  baseMapPath?: string;
 }
 
 export async function registerSlashCommands(cfg: BotEnvConfig): Promise<void> {
@@ -35,6 +34,24 @@ export async function registerSlashCommands(cfg: BotEnvConfig): Promise<void> {
   } else {
     await rest.put(Routes.applicationCommands(cfg.clientId), { body });
     console.log('[discord] Registered global slash commands');
+  }
+}
+
+/**
+ * Startup VC auto-unmute sweep: prevents participants from remaining permanently
+ * Server-Muted if the bot process previously crashed or restarted mid-match.
+ */
+export async function sweepStartupVoiceUnmute(
+  client: Client,
+  store: GuildStore,
+  voice: VoiceManager
+): Promise<void> {
+  for (const binding of store.listAll()) {
+    const guild = await client.guilds.fetch(binding.guildId).catch(() => null);
+    if (!guild) continue;
+    await voice.unmuteAllInChannel(guild, binding.voiceChannelId).catch((err) => {
+      console.warn(`[voice] Startup unmute sweep failed for guild ${binding.guildId}:`, err);
+    });
   }
 }
 
@@ -55,16 +72,17 @@ export function createLockstepBot(cfg: BotEnvConfig): {
   const dashboard = new DashboardManager(store);
   const voice = new VoiceManager();
   const threads = new PrivateThreadManager();
-  const controller = new GameController(store, dashboard, voice, threads, cfg.baseMapPath);
+  const controller = new GameController(store, dashboard, voice, threads);
 
   controller.onGameOver((guildId, result) => {
     console.log(
-      `[game] Guild ${guildId} finished: winner=${result.winnerFaction} (${result.reason}) rounds=${result.roundsPlayed}`
+      `[game] Guild ${guildId} finished: winner=${result.winnerFaction} (${result.reason}) cycles=${result.cyclesPlayed}`
     );
   });
 
   client.once(Events.ClientReady, (readyClient) => {
     console.log(`[discord] Lockstep online as ${readyClient.user.tag}`);
+    void sweepStartupVoiceUnmute(readyClient, store, voice);
   });
 
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {

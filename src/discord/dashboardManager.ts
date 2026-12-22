@@ -5,39 +5,47 @@ import {
   ButtonStyle,
   ChannelType,
   EmbedBuilder,
+  StringSelectMenuBuilder,
   type Guild,
   type Message,
-  type MessageEditOptions,
   type MessageCreateOptions,
+  type MessageEditOptions,
   type TextChannel
 } from 'discord.js';
-import type { GameState, MapDefinition } from '../engine/types.js';
+import { getSelectableNodes } from '../config/mapLoader.js';
+import { getTheme } from '../config/themes.js';
 import { getActivePlayers, getAlivePlayers } from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
-import { getTheme } from '../config/themes.js';
-import type { GuildStore } from './guildStore.js';
+import type { GameState, MapDefinition } from '../engine/types.js';
 import type { RoundRenderCache } from '../renderer/cache.js';
+import type { GuildStore } from './guildStore.js';
 
 export const CUSTOM_IDS = {
+  // Lobby controls
   START_GAME: 'ls:start',
   TOGGLE_SPECTATOR: 'ls:toggle_spec',
-  CFG_NIGHT1_NOKILL: 'ls:cfg_n1',
+  VOTE_TRANSFER_HOST: 'ls:vote_host',
   CFG_EVIL_COUNT: 'ls:cfg_evil',
-  CFG_TASK_RATIO: 'ls:cfg_task_ratio',
+  CFG_ROAM_STEPS: 'ls:cfg_roam_steps',
+  CFG_STEP_DURATION: 'ls:cfg_step_dur',
+  CFG_MEETING_DURATION: 'ls:cfg_meet_dur',
   CFG_THEME: 'ls:cfg_theme',
-  CFG_NIGHT_DURATION: 'ls:cfg_night_dur',
   RESET_LOBBY: 'ls:reset_lobby',
+  // Briefing & Persistent
+  BRIEFING_READY: 'ls:briefing_ready',
   CHECK_ROLE: 'ls:check_role',
-  NIGHT_PANEL: 'ls:night_panel',
-  MORNING_MAP: 'ls:morning_map',
+  // Roaming (public 25-option dropdown on Dashboard!)
+  ROAMING_DEST_SELECT: 'ls:roam_dest',
+  VIEW_PERSONAL_MAP: 'ls:view_map',
+  SPECIAL_ACTION: 'ls:special_action',
+  // Ephemeral Special Action panel controls
+  DEVIL_MODE_SELECT: 'ls:devil_mode',
+  DEVIL_TARGET_SELECT: 'ls:devil_target',
+  DEVIL_IGNORE_CORPSE_TOGGLE: 'ls:devil_ignore_corpse',
+  GIMMICK_PLAYER_SELECT: 'ls:gimmick_player',
+  GIMMICK_ROOM_SELECT: 'ls:gimmick_room',
+  // Day / Vote controls
   VOTE_PANEL: 'ls:vote_panel',
-  NIGHT_STANDBY: 'ls:night_standby',
-  NIGHT_KILL: 'ls:night_kill',
-  NIGHT_PROTECT: 'ls:night_protect',
-  NIGHT_INSPECT_ROOM: 'ls:night_inspect_room',
-  NIGHT_INSPECT_PLAYER: 'ls:night_inspect_player',
-  NIGHT_TASK_TOGGLE: 'ls:night_task_toggle',
-  NIGHT_SUBMIT: 'ls:night_submit',
   VOTE_SELECT: 'ls:vote_select'
 } as const;
 
@@ -48,11 +56,14 @@ export interface DashboardRenderPayload {
   phaseEndsAtUnix?: number;
   voiceChannelId: string;
   muteFailures?: string[];
+  disconnectedPlayerIds?: ReadonlySet<string>;
 }
 
 /**
- * Single-Message Dashboard controller: edits ONE persistent anchor message in-place
- * so mobile players only ever need to keep a single text channel open.
+ * Single-Message Dashboard controller (Lockstep v2):
+ * Keeps players inside ONE text channel (`#papan-kontrol`) on mobile.
+ * During `ROAMING_STEP`, places the 25-option destination dropdown directly on the Dashboard;
+ * during `ROAMING_PAUSE`, removes it cleanly so old menus can never be clicked.
  */
 export class DashboardManager {
   constructor(private readonly store: GuildStore) {}
@@ -60,9 +71,7 @@ export class DashboardManager {
   private async fetchDashboardChannel(guild: Guild, channelId: string): Promise<TextChannel | null> {
     try {
       const ch = await guild.channels.fetch(channelId);
-      if (ch && ch.type === ChannelType.GuildText) {
-        return ch;
-      }
+      if (ch && ch.type === ChannelType.GuildText) return ch;
     } catch {
       return null;
     }
@@ -71,32 +80,44 @@ export class DashboardManager {
 
   public buildDashboardMessage(payload: DashboardRenderPayload): {
     embeds: EmbedBuilder[];
-    components: ActionRowBuilder<ButtonBuilder>[];
+    components: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>>;
     files: AttachmentBuilder[];
   } {
-    const { state, map, renderCache, phaseEndsAtUnix, voiceChannelId, muteFailures = [] } = payload;
+    const {
+      state,
+      map,
+      renderCache,
+      phaseEndsAtUnix,
+      voiceChannelId,
+      muteFailures = [],
+      disconnectedPlayerIds = new Set<string>()
+    } = payload;
+
     const theme = getTheme(state.config.themeId);
     const nodeMap = getNodeMap(map);
     const activePlayers = getActivePlayers(state);
     const alivePlayers = getAlivePlayers(state);
-    const spectators = state.playerOrder
-      .map((id) => state.players[id]!)
-      .filter((p) => p.spectator);
-
+    const spectators = state.playerOrder.map((id) => state.players[id]!).filter((p) => p.spectator);
     const files: AttachmentBuilder[] = [];
-    const embed = new EmbedBuilder().setFooter({
-      text: `${theme.title} • ${theme.subtitle}`
-    });
-
+    const embed = new EmbedBuilder().setFooter({ text: `${theme.title} • ${theme.subtitle}` });
     const timerLine = phaseEndsAtUnix ? `⏳ Berakhir <t:${phaseEndsAtUnix}:R>` : '';
 
+    // 1. LOBBY
     if (state.phase === 'LOBBY') {
+      const hostName = state.hostId ? (state.players[state.hostId]?.displayName ?? state.hostId) : '_Belum ada_';
+      const transferVotesCount = Object.keys(state.hostTransferVotes).length;
+      const transferLine =
+        transferVotesCount > 0
+          ? `\n🔁 Vote ganti Host berjalan: **${transferVotesCount}/${Math.floor(activePlayers.length / 2) + 1}**`
+          : '';
+
       embed
-        .setColor(0x38bdf8)
+        .setColor(0x8c622b)
         .setTitle(`🏛️ ${theme.ui.dashboardTitle} — LOBBY`)
         .setDescription(
           `${theme.ui.lobbyWaiting}\n` +
             `🎙️ Voice Arena: <#${voiceChannelId}>\n` +
+            `👑 Host Lobby: **${hostName}**${transferLine}\n` +
             `👥 Pemain Siap: **${activePlayers.length}/${state.config.maxPlayers}** (Min. ${state.config.minPlayers})`
         )
         .addFields(
@@ -104,25 +125,24 @@ export class DashboardManager {
             name: 'Daftar Pemain Aktif',
             value:
               activePlayers.length > 0
-                ? activePlayers.map((p, i) => `${i + 1}. **${p.displayName}**`).join('\n')
+                ? activePlayers
+                    .map((p, i) => `${i + 1}. ${p.id === state.hostId ? '👑 ' : ''}**${p.displayName}**`)
+                    .join('\n')
                 : '_Belum ada pemain di VC._',
             inline: true
           },
           {
             name: 'Penonton (Spectator)',
-            value:
-              spectators.length > 0
-                ? spectators.map((p) => `👀 ${p.displayName}`).join('\n')
-                : '_Kosong_',
+            value: spectators.length > 0 ? spectators.map((p) => `👀 ${p.displayName}`).join('\n') : '_Kosong_',
             inline: true
           },
           {
             name: 'Pengaturan Sesi',
             value: [
               `• Jumlah ${theme.factions.EVIL.name}: **${state.config.evilCount}**`,
-              `• Malam 1 Tanpa Bunuh: **${state.config.night1NoKill ? 'Aktif' : 'Nonaktif'}**`,
-              `• Rasio Tugas Selektif: **${Math.round(state.config.selectiveTaskRatio * 100)}%**`,
-              `• Durasi Malam: **${state.config.nightDurationSeconds}d** | Diskusi: **${state.config.discussionVoteDurationSeconds}d**`,
+              `• Langkah Roaming: **${state.config.roamingStepsPerCycle} step × ${state.config.roamingStepDurationSeconds}d**`,
+              `• Durasi Rapat Awal / Voting: **${state.config.briefingDurationSeconds}d / ${state.config.discussionVoteDurationSeconds}d**`,
+              `• Rasio Tugas: **${Math.round(state.config.selectiveTaskRatio * 100)}%** (${state.config.highRiskTaskCount} Risiko Tinggi)`,
               `• Tema: **${theme.title}**`
             ].join('\n')
           }
@@ -139,9 +159,10 @@ export class DashboardManager {
           .setLabel(theme.ui.buttons.toggleSpectator)
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.CFG_NIGHT1_NOKILL)
-          .setLabel(`M1 No-Kill: ${state.config.night1NoKill ? 'ON' : 'OFF'}`)
-          .setStyle(ButtonStyle.Secondary),
+          .setCustomId(CUSTOM_IDS.VOTE_TRANSFER_HOST)
+          .setLabel(theme.ui.buttons.voteTransferHost)
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(activePlayers.length < 2),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.CFG_EVIL_COUNT)
           .setLabel(`${theme.factions.EVIL.name}: ${state.config.evilCount}`)
@@ -150,12 +171,16 @@ export class DashboardManager {
 
       const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.CFG_TASK_RATIO)
-          .setLabel(`Tugas: ${Math.round(state.config.selectiveTaskRatio * 100)}%`)
+          .setCustomId(CUSTOM_IDS.CFG_ROAM_STEPS)
+          .setLabel(`Step: ${state.config.roamingStepsPerCycle}`)
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.CFG_NIGHT_DURATION)
-          .setLabel(`Malam: ${state.config.nightDurationSeconds}d`)
+          .setCustomId(CUSTOM_IDS.CFG_STEP_DURATION)
+          .setLabel(`Timer Step: ${state.config.roamingStepDurationSeconds}d`)
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.CFG_MEETING_DURATION)
+          .setLabel(`Rapat: ${Math.round(state.config.briefingDurationSeconds / 60)}m`)
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.CFG_THEME)
@@ -166,22 +191,29 @@ export class DashboardManager {
       return { embeds: [embed], components: [row1, row2], files };
     }
 
+    // 2. GAME_OVER
     if (state.phase === 'GAME_OVER' && state.result) {
       const winInfo = theme.factions[state.result.winnerFaction];
+      const eventCard = renderCache.getEventCard();
+      if (eventCard) {
+        files.push(new AttachmentBuilder(eventCard, { name: 'lockstep-gameover.webp' }));
+        embed.setImage('attachment://lockstep-gameover.webp');
+      }
+
       embed
-        .setColor(state.result.winnerFaction === 'GOOD' ? 0x10b981 : 0xf43f5e)
+        .setColor(state.result.winnerFaction === 'GOOD' ? 0x3f6a58 : 0x8b1e24)
         .setTitle(`🏁 ${theme.ui.gameOverTitle} — ${winInfo.winHeadline}`)
         .setDescription(
           `${winInfo.winSubtext}\n` +
-            `• Total Ronde: **${state.result.roundsPlayed}**\n` +
-            `• Progres Tugas: **${state.result.taskProgress.completedTotal}/${state.result.taskProgress.targetTotal}**`
+            `• Total Siklus: **${state.result.cyclesPlayed}**\n` +
+            `• Total Tugas Selesai: **${state.result.taskProgress.completedTotal}**`
         )
         .addFields({
-          name: 'Rekap Peran Pemain',
+          name: 'Rekap Peran Asli Pemain',
           value: state.result.players
             .map((p) => {
               const roleName = theme.roles[p.role].name;
-              const status = p.alive ? '🟢 Hidup' : `💀 Gugur (Ronde ${p.deathRound ?? '?'})`;
+              const status = p.alive ? '🟢 Hidup' : `💀 Gugur (S${p.deathCycle ?? '?'})`;
               return `• **${p.displayName}** — \`${roleName}\` (${status})`;
             })
             .join('\n')
@@ -197,26 +229,7 @@ export class DashboardManager {
       return { embeds: [embed], components: [row], files };
     }
 
-    // Active In-Game Phases: NIGHT_PREP, NIGHT_ACTION, DAY_REPORT, DISCUSSION_VOTE
-    const isNight = state.phase === 'NIGHT_PREP' || state.phase === 'NIGHT_ACTION';
-    const isDay = state.phase === 'DAY_REPORT' || state.phase === 'DISCUSSION_VOTE';
-
-    let phaseTitle = theme.ui.nightActionTitle;
-    let color = 0x6366f1;
-    if (state.phase === 'NIGHT_PREP') {
-      phaseTitle = theme.ui.nightPrepTitle;
-      color = 0x4f46e5;
-    } else if (state.phase === 'DAY_REPORT') {
-      phaseTitle = theme.ui.dayReportTitle;
-      color = 0xf59e0b;
-    } else if (state.phase === 'DISCUSSION_VOTE') {
-      phaseTitle = theme.ui.discussionVoteTitle;
-      color = 0x0ea5e9;
-    }
-
-    const submittedCount = alivePlayers.filter((p) => state.nightIntents[p.id] !== undefined).length;
-    const voteCount = Object.keys(state.votes).length;
-
+    // Shared warnings
     const descLines: string[] = [];
     if (timerLine) descLines.push(timerLine);
     if (muteFailures.length > 0) {
@@ -225,111 +238,271 @@ export class DashboardManager {
       );
     }
 
-    if (isNight) {
-      descLines.push(
-        `🔇 Semua mic di <#${voiceChannelId}> sedang di-mute.`,
-        `📝 Aksi malam terkirim: **${submittedCount}/${alivePlayers.length}**`,
-        state.phase === 'NIGHT_PREP' && state.config.night1NoKill
-          ? '🛡️ **Malam 1 Tanpa Eliminasi** aktif — tetap pilih ruang standby biar pagi pertama punya jejak peta!'
-          : 'Klik **Aksi Malam** di bawah buat pilih ruang standby & aksi peranmu (100% privat / ephemeral).'
-      );
-      if (state.activeBlackoutNodeIds.length > 0) {
-        const names = state.activeBlackoutNodeIds.map((id) => nodeMap.get(id)?.name ?? id);
-        descLines.push(`⚠️ **Sektor Blackout Malam Ini:** ${names.join(', ')}`);
-      }
-    } else if (state.lastNightResult) {
-      const pub = state.lastNightResult.publicIntel;
-      descLines.push(`🎙️ Pemain hidup sudah di-unmute di <#${voiceChannelId}>.`);
-      if (pub.deaths.length > 0) {
-        for (const d of pub.deaths) {
-          const roomName = nodeMap.get(d.roomId)?.name ?? d.roomId;
-          descLines.push(`🩸 **Korban Ditemukan:** **${d.victimName}** di **${roomName}**!`);
-        }
-      } else {
-        descLines.push('✨ **Tidak ada korban jiwa semalam.**');
-      }
+    // 3. BRIEFING_MEETING (Cycle 1 opening discussion at Ruang Sidang)
+    if (state.phase === 'BRIEFING_MEETING') {
+      const allTasks = Object.values(state.cycleTasks);
+      const highRiskCount = allTasks.filter((t) => t.risk === 'high').length;
+      const readyCount = alivePlayers.filter((p) => state.readyToRoamIds.includes(p.id)).length;
 
-      if (pub.systemAnomalyNodeIds.length > 0) {
-        for (const id of pub.systemAnomalyNodeIds) {
-          const roomName = nodeMap.get(id)?.name ?? id;
-          descLines.push(`⚠️ ${theme.ui.anomalyWarning(roomName)}`);
-        }
+      const card = renderCache.getEventCard();
+      if (card) {
+        files.push(new AttachmentBuilder(card, { name: 'lockstep-briefing.webp' }));
+        embed.setImage('attachment://lockstep-briefing.webp');
       }
 
       descLines.push(
-        `📊 Progres Tugas: **${pub.taskProgress.completedTotal}/${pub.taskProgress.targetTotal}**`,
-        state.phase === 'DISCUSSION_VOTE'
-          ? `🗳️ Suara masuk: **${voteCount}/${alivePlayers.length}** (Mayoritas langsung kunci eksekusi/skip)`
-          : 'Klik **Lihat Peta & Log Pagi** untuk membuka peta pribadimu.'
+        `🎙️ Semua mic terbuka di <#${voiceChannelId}>. Diskusikan rencana awal di **Ruang Sidang**!`,
+        `📋 Tugas aktif di manor: **${allTasks.length} tugas** (${highRiskCount} Risiko Tinggi — lokasi dirahasiakan).`,
+        `✅ Siap mulai Roaming: **${readyCount}/${alivePlayers.length}**`
       );
 
-      // Attach pre-rendered Public Map buffer from RAM cache (ZERO on-demand rendering!)
+      embed
+        .setColor(0x8c622b)
+        .setTitle(`🕯️ Siklus ${state.cycle} — ${theme.ui.briefingTitle}`)
+        .setDescription(descLines.join('\n'))
+        .addFields({
+          name: `Status Pemain (${alivePlayers.length})`,
+          value: alivePlayers
+            .map((p) => {
+              const ready = state.readyToRoamIds.includes(p.id) ? '✅' : '⏳';
+              const dc = disconnectedPlayerIds.has(p.id) ? ' 🔌' : '';
+              return `${ready} **${p.displayName}**${dc}`;
+            })
+            .join('\n')
+        });
+
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.BRIEFING_READY)
+          .setLabel(`${theme.ui.buttons.readyToRoam} (${readyCount}/${alivePlayers.length})`)
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.CHECK_ROLE)
+          .setLabel(theme.ui.buttons.checkRole)
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.SPECIAL_ACTION)
+          .setLabel(theme.ui.buttons.specialAction)
+          .setStyle(ButtonStyle.Primary)
+      );
+
+      return { embeds: [embed], components: [row], files };
+    }
+
+    // 4. ROAMING_STEP & ROAMING_PAUSE
+    if (state.phase === 'ROAMING_STEP' || state.phase === 'ROAMING_PAUSE') {
+      const isStep = state.phase === 'ROAMING_STEP';
+      const submittedCount = alivePlayers.filter((p) => state.stepIntents[p.id] !== undefined).length;
       const pubBuf = renderCache.getPublicMap();
       if (pubBuf) {
         const ext = renderCache.getFormat();
         files.push(new AttachmentBuilder(pubBuf, { name: `lockstep-public.${ext}` }));
         embed.setImage(`attachment://lockstep-public.${ext}`);
       }
+
+      descLines.push(
+        `🔇 Semua mic di <#${voiceChannelId}> sedang di-mute.`,
+        isStep
+          ? `🧭 Pilih tujuan **Langkah ${state.step}/${state.config.roamingStepsPerCycle}** langsung dari dropdown di bawah (jika tidak memilih = **Diam di Tempat**).`
+          : `⏳ Memproses hasil pergerakan & jejak 3 tingkat untuk **Langkah ${state.step}/${state.config.roamingStepsPerCycle}**...`,
+        `📝 Pilihan masuk: **${submittedCount}/${alivePlayers.length}**`
+      );
+      if (state.activeBlackoutNodeIds.length > 0) {
+        const names = state.activeBlackoutNodeIds.map((id) => nodeMap.get(id)?.shortLabel ?? id);
+        descLines.push(`⚠️ **Sektor Gelap (Blackout):** ${names.join(', ')}`);
+      }
+
+      embed
+        .setColor(0x5c4b3b)
+        .setTitle(
+          `🕯️ Siklus ${state.cycle} • Langkah ${state.step}/${state.config.roamingStepsPerCycle} — ${
+            isStep ? theme.ui.roamingStepTitle : theme.ui.roamingPauseTitle
+          }`
+        )
+        .setDescription(descLines.join('\n'))
+        .addFields({
+          name: `Status Langkah (${alivePlayers.length})`,
+          value: alivePlayers
+            .map((p) => {
+              const mark = state.stepIntents[p.id] ? '✅' : '⏳';
+              const dc = disconnectedPlayerIds.has(p.id) ? ' 🔌' : '';
+              return `${mark} **${p.displayName}**${dc}`;
+            })
+            .join('\n'),
+          inline: true
+        });
+
+      const components: Array<
+        ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>
+      > = [];
+
+      // Public 25-option dropdown DIRECTLY on Dashboard during ROAMING_STEP (STAY + 24 rooms)
+      if (isStep) {
+        const selectableRooms = getSelectableNodes(map).slice(0, 24);
+        const destMenu = new StringSelectMenuBuilder()
+          .setCustomId(CUSTOM_IDS.ROAMING_DEST_SELECT)
+          .setPlaceholder(`Langkah ${state.step}: Pilih ruangan tujuan (rahasia)`)
+          .addOptions([
+            {
+              label: 'Diam di Tempat',
+              description: 'Tetap berada di ruangan saat ini (memicu gimmick lokal jika ada)',
+              value: 'STAY'
+            },
+            ...selectableRooms.map((node) => ({
+              label: node.name,
+              description: node.isOutdoor ? `${node.wing} • Area Luar` : node.wing,
+              value: node.id
+            }))
+          ]);
+        components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(destMenu));
+      }
+
+      const btnRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.VIEW_PERSONAL_MAP)
+          .setLabel(theme.ui.buttons.viewMap)
+          .setStyle(ButtonStyle.Success)
+          .setDisabled(!renderCache.getPublicMap() || state.lastStepResult === null),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.SPECIAL_ACTION)
+          .setLabel(theme.ui.buttons.specialAction)
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(!isStep),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.CHECK_ROLE)
+          .setLabel(theme.ui.buttons.checkRole)
+          .setStyle(ButtonStyle.Secondary)
+      );
+      components.push(btnRow);
+
+      return { embeds: [embed], components, files };
+    }
+
+    // 5. VOTE_RESULT (pause showing anonymous verdict card before next Roaming cycle)
+    if (state.phase === 'VOTE_RESULT' && state.lastVoteResolution) {
+      const verdictCard = renderCache.getEventCard();
+      if (verdictCard) {
+        files.push(new AttachmentBuilder(verdictCard, { name: 'lockstep-verdict.webp' }));
+        embed.setImage('attachment://lockstep-verdict.webp');
+      }
+
+      const res = state.lastVoteResolution;
+      if (res.executedDisplayName) {
+        descLines.push(`⚖️ Sidang memutuskan: **${res.executedDisplayName}** dieksekusi.`);
+      } else if (res.reason === 'tie_no_execution') {
+        descLines.push('⚖️ Hasil suara seri — **tidak ada yang dieksekusi**.');
+      } else {
+        descLines.push('⚖️ Sidang sepakat **Skip Voting**.');
+      }
+
+      const tallyLines = Object.entries(res.tally)
+        .sort((a, b) => b[1] - a[1])
+        .map(([target, count]) => {
+          const label = target === 'SKIP' ? 'Skip' : (state.players[target]?.displayName ?? target);
+          return `• **${label}**: ${count} suara`;
+        });
+      descLines.push(
+        tallyLines.length > 0 ? tallyLines.join('\n') : '_Tidak ada suara masuk._',
+        '*(Voting bersifat anonim. Peran asli hanya dibuka saat game berakhir.)*'
+      );
+
+      embed
+        .setColor(res.executedPlayerId ? 0x8b1e24 : 0x3f6a58)
+        .setTitle(`⚖️ Siklus ${state.cycle} — ${theme.ui.voteResultTitle}`)
+        .setDescription(descLines.join('\n'));
+
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.CHECK_ROLE)
+          .setLabel(theme.ui.buttons.checkRole)
+          .setStyle(ButtonStyle.Secondary)
+      );
+
+      return { embeds: [embed], components: [row], files };
+    }
+
+    // 6. DAY_REPORT & DISCUSSION_VOTE
+    const report = state.lastCycleReport;
+    const cardBuf = renderCache.getEventCard();
+    if (cardBuf) {
+      files.push(new AttachmentBuilder(cardBuf, { name: 'lockstep-report.webp' }));
+      embed.setImage('attachment://lockstep-report.webp');
+    }
+
+    const voteCount = Object.keys(state.votes).length;
+    descLines.push(`🎙️ Pemain hidup sudah di-unmute di <#${voiceChannelId}> (kembali ke **Ruang Sidang**).`);
+
+    if (report) {
+      if (report.corpseDiscoveries.length > 0) {
+        for (const d of report.corpseDiscoveries) {
+          const rName = nodeMap.get(d.roomId)?.name ?? d.roomId;
+          const temp = d.temperature === 'warm' ? 'hangat' : 'dingin';
+          descLines.push(
+            `🩸 **Mayat Ditemukan:** **${d.victimName}** di **${rName}** oleh **${d.finderName}** (kondisi: *${temp}*).`
+          );
+        }
+      }
+      if (report.missingNotices.length > 0) {
+        for (const m of report.missingNotices) {
+          descLines.push(
+            `❓ **Tidak Kembali:** **${m.victimName}** hilang — jejak terakhir terputus di **Lantai ${m.lastFloor}** (TKP belum ditemukan).`
+          );
+        }
+      }
+      if (report.corpseDiscoveries.length === 0 && report.missingNotices.length === 0) {
+        descLines.push('✨ Tidak ada korban jiwa yang dilaporkan pada siklus ini.');
+      }
+      if (report.abandonedAnomalies.length > 0) {
+        for (const anom of report.abandonedAnomalies) {
+          descLines.push(`⚠️ ${theme.ui.anomalyWarning(anom.roomName, anom.suspectNames)}`);
+        }
+      }
+      descLines.push(`📊 Tugas selesai siklus ini: **${report.tasksCompletedThisCycle}**`);
+    }
+
+    if (state.phase === 'DISCUSSION_VOTE') {
+      descLines.push(
+        `🗳️ Voting anonim masuk: **${voteCount}/${alivePlayers.length}** (mayoritas langsung mengunci putusan).`
+      );
     }
 
     const aliveList = alivePlayers
       .map((p) => {
-        if (isNight) {
-          const ready = state.nightIntents[p.id] ? '✅' : '⏳';
-          return `${ready} **${p.displayName}**`;
-        }
-        const voted = state.votes[p.id] ? '🗳️' : '•';
-        return `${voted} **${p.displayName}**`;
+        const voted = state.phase === 'DISCUSSION_VOTE' && state.votes[p.id] ? '🗳️' : '•';
+        const dc = disconnectedPlayerIds.has(p.id) ? ' 🔌' : '';
+        return `${voted} **${p.displayName}**${dc}`;
       })
       .join('\n');
 
     const deadPlayers = activePlayers.filter((p) => !p.alive);
     const deadList =
       deadPlayers.length > 0
-        ? deadPlayers.map((p) => `💀 ~~${p.displayName}~~ (R${p.deathRound ?? '?'})`).join('\n')
+        ? deadPlayers.map((p) => `💀 ~~${p.displayName}~~ (S${p.deathCycle ?? '?'})`).join('\n')
         : '_Belum ada_';
 
     embed
-      .setColor(color)
-      .setTitle(`🕯️ Ronde ${state.round} — ${phaseTitle}`)
+      .setColor(state.phase === 'DAY_REPORT' ? 0x9e2a2b : 0x5c4b3b)
+      .setTitle(
+        `🕯️ Siklus ${state.cycle} — ${
+          state.phase === 'DAY_REPORT' ? theme.ui.dayReportTitle : theme.ui.discussionVoteTitle
+        }`
+      )
       .setDescription(descLines.join('\n'))
       .addFields(
-        {
-          name: `Hidup (${alivePlayers.length})`,
-          value: aliveList || '_Kosong_',
-          inline: true
-        },
-        {
-          name: `Gugur (${deadPlayers.length})`,
-          value: deadList,
-          inline: true
-        }
+        { name: `Hidup (${alivePlayers.length})`, value: aliveList || '_Kosong_', inline: true },
+        { name: `Gugur (${deadPlayers.length})`, value: deadList, inline: true }
       );
 
-    if (spectators.length > 0) {
-      embed.addFields({
-        name: `Penonton (${spectators.length})`,
-        value: spectators.map((s) => `👀 ${s.displayName}`).join(', '),
-        inline: false
-      });
-    }
-
-    // Core 4 persistent mobile-first buttons
-    const coreRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(CUSTOM_IDS.CHECK_ROLE)
         .setLabel(theme.ui.buttons.checkRole)
         .setStyle(ButtonStyle.Secondary),
       new ButtonBuilder()
-        .setCustomId(CUSTOM_IDS.NIGHT_PANEL)
-        .setLabel(theme.ui.buttons.nightAction)
-        .setStyle(ButtonStyle.Primary)
-        .setDisabled(!isNight),
-      new ButtonBuilder()
-        .setCustomId(CUSTOM_IDS.MORNING_MAP)
-        .setLabel(theme.ui.buttons.viewMorningMap)
+        .setCustomId(CUSTOM_IDS.VIEW_PERSONAL_MAP)
+        .setLabel(theme.ui.buttons.viewMap)
         .setStyle(ButtonStyle.Success)
-        .setDisabled(!isDay || !renderCache.getPublicMap()),
+        .setDisabled(!state.lastStepResult),
       new ButtonBuilder()
         .setCustomId(CUSTOM_IDS.VOTE_PANEL)
         .setLabel(theme.ui.buttons.vote)
@@ -337,13 +510,12 @@ export class DashboardManager {
         .setDisabled(state.phase !== 'DISCUSSION_VOTE')
     );
 
-    return { embeds: [embed], components: [coreRow], files };
+    return { embeds: [embed], components: [row], files };
   }
 
   public async upsertDashboard(guild: Guild, payload: DashboardRenderPayload): Promise<Message | null> {
     const binding = this.store.get(guild.id);
     if (!binding) return null;
-
     const channel = await this.fetchDashboardChannel(guild, binding.dashboardChannelId);
     if (!channel) return null;
 
@@ -360,7 +532,7 @@ export class DashboardManager {
         };
         return await existing.edit(editOptions);
       } catch {
-        // Anchor message was deleted; fall through to create a fresh anchor message.
+        // Recreate anchor message if deleted
       }
     }
 

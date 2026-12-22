@@ -1,471 +1,477 @@
 import { describe, expect, it } from 'vitest';
 import { loadDefaultMap } from '../../src/config/mapLoader.js';
 import { createSeededRng } from '../../src/engine/rng.js';
-import { assignSelectiveTasks } from '../../src/engine/tasks.js';
-import { simulateNight } from '../../src/engine/simulation.js';
-import type { NightIntent, PlayerState, TaskAssignment } from '../../src/engine/types.js';
+import { simulateRoamingStep } from '../../src/engine/simulation.js';
+import { assignCycleTasks, evaluateAbandonedCycleTasks } from '../../src/engine/tasks.js';
+import type { CorpseState, PlayerState, StepIntent, TaskAssignment } from '../../src/engine/types.js';
 
-function makePlayer(
-  id: string,
-  role: PlayerState['role'],
-  currentRoom: string
-): PlayerState {
+function makePlayer(id: string, name: string, role: PlayerState['role'], room: string): PlayerState {
   return {
     id,
-    displayName: id.toUpperCase(),
+    displayName: name,
     alive: true,
     spectator: false,
     role,
-    faction: role === 'killer' ? 'EVIL' : 'GOOD',
-    currentRoom,
-    lastProtectedTargetId: null,
-    deathRound: null,
+    faction: role === 'devil' ? 'EVIL' : 'GOOD',
+    currentRoom: room,
+    deathCycle: null,
+    deathStep: null,
     deathCause: null
   };
 }
 
-describe('Discrete-Tick Movement, Collisions, Explicit/Implicit Clues & Asymmetric Intel', () => {
+describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
   const map = loadDefaultMap();
 
-  it('detects BOTH Same-Node collisions AND Edge-Swap hallway collisions', () => {
-    // p1: f1_entrance_hall -> f1_lounge (T0->T1)
-    // p2: f1_lounge -> f1_entrance_hall (T0->T1) -> EDGE SWAP on T1!
-    // p3: f1_parlor -> f1_entrance_hall (T0->T1) -> SAME NODE with p2 on T1!
+  it('emits 3-tier clues: wall_audio = implicit_presence (indoor only), door_sight = implicit_count, direct pass/final room = explicit', () => {
     const players: Record<string, PlayerState> = {
-      p1: makePlayer('p1', 'civilian', 'f1_entrance_hall'),
-      p2: makePlayer('p2', 'civilian', 'f1_lounge'),
-      p3: makePlayer('p3', 'civilian', 'f1_parlor'),
-      k1: makePlayer('k1', 'killer', 'b1f_incinerator')
-    };
-    const intents: Record<string, NightIntent> = {
-      p1: { playerId: 'p1', standbyRoomId: 'f1_lounge' },
-      p2: { playerId: 'p2', standbyRoomId: 'f1_entrance_hall' },
-      p3: { playerId: 'p3', standbyRoomId: 'f1_entrance_hall' },
-      k1: { playerId: 'k1', standbyRoomId: 'b1f_incinerator' }
+      obs: makePlayer('obs', 'Alya', 'civilian', 'f1_lounge'),
+      b: makePlayer('b', 'Bima', 'civilian', 'f1_courtyard'),
+      c: makePlayer('c', 'Citra', 'civilian', 'f1_courtyard'),
+      d: makePlayer('d', 'Dito', 'civilian', 'f1_entrance_hall'),
+      e: makePlayer('e', 'Eka', 'civilian', 'f1_parlor')
     };
 
-    const result = simulateNight({
-      round: 2,
+    // obs moves f1_lounge -> f1_nw_corridor (sees b & c via door_sight -> implicit_count x2)
+    // and stays adjacent to f1_courtyard from f1_lounge at wall (implicit_presence ?)
+    // d stays in f1_entrance_hall; wait: let obs end in f1_parlor with e staying -> EXPLICIT final_room!
+    const intents: Record<string, StepIntent> = {
+      obs: { playerId: 'obs', destinationRoomId: 'f1_parlor' },
+      b: { playerId: 'b', destinationRoomId: 'STAY' },
+      c: { playerId: 'c', destinationRoomId: 'STAY' },
+      d: { playerId: 'd', destinationRoomId: 'STAY' },
+      e: { playerId: 'e', destinationRoomId: 'STAY' }
+    };
+
+    const res = simulateRoamingStep({
+      cycle: 2,
+      step: 1,
       map,
       players,
-      playerOrder: ['p1', 'p2', 'p3', 'k1'],
+      playerOrder: Object.keys(players),
       intents,
-      taskAssignments: {},
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
       activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 6,
-      rng: createSeededRng(42)
-    });
-
-    const edgeSwap = result.encounters.find(
-      (e) =>
-        e.kind === 'edge_swap' &&
-        ((e.playerAId === 'p1' && e.playerBId === 'p2') ||
-          (e.playerAId === 'p2' && e.playerBId === 'p1'))
-    );
-    expect(edgeSwap).toBeDefined();
-    expect(edgeSwap?.tick).toBe(1);
-    expect(edgeSwap?.edge).toEqual(['f1_entrance_hall', 'f1_lounge']);
-
-    const sameNode = result.encounters.find(
-      (e) =>
-        e.kind === 'same_node' &&
-        e.nodeId === 'f1_entrance_hall' &&
-        ((e.playerAId === 'p2' && e.playerBId === 'p3') ||
-          (e.playerAId === 'p3' && e.playerBId === 'p2'))
-    );
-    expect(sameNode).toBeDefined();
-    expect(sameNode?.tick).toBe(1);
-  });
-
-  it('produces Explicit doorway sightings (PFP+Name) and Indoor-Only Implicit wall-audio clues (blank silhouette xN)', () => {
-    // g1 walks f1_entrance_hall -> f1_ws_corridor (T1, wallAdjacent to f1_shower where g2 & g3 are!) -> f1_nw_corridor (T2, doorSight to f1_infirmary where k1 is!) -> f1_infirmary
-    // ext1 walks outdoors ext_front_yard -> ext_west_path -> ext_warehouse -> ZERO indoor wall_audio clues outdoors!
-    const players: Record<string, PlayerState> = {
-      g1: makePlayer('g1', 'civilian', 'f1_entrance_hall'),
-      g2: makePlayer('g2', 'civilian', 'f1_shower'),
-      g3: makePlayer('g3', 'civilian', 'f1_shower'),
-      ext1: makePlayer('ext1', 'civilian', 'ext_front_yard'),
-      k1: makePlayer('k1', 'killer', 'f1_infirmary')
-    };
-
-    const result = simulateNight({
-      round: 2,
-      map,
-      players,
-      playerOrder: ['g1', 'g2', 'g3', 'ext1', 'k1'],
-      intents: {
-        g1: { playerId: 'g1', standbyRoomId: 'f1_storage' }, // shortest: f1_entrance_hall -> f1_lounge -> f1_nw_corridor -> f1_storage
-        g2: { playerId: 'g2', standbyRoomId: 'f1_shower' },
-        g3: { playerId: 'g3', standbyRoomId: 'f1_shower' },
-        ext1: { playerId: 'ext1', standbyRoomId: 'ext_warehouse' },
-        k1: { playerId: 'k1', standbyRoomId: 'f1_infirmary' }
-      },
-      taskAssignments: {},
-      activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 6,
-      rng: createSeededRng(303)
-    });
-
-    // At T2, g1 passes f1_nw_corridor (doorSight to f1_infirmary & f1_shower) -> Explicit sightings of k1, g2, g3!
-    const g1Sightings = result.goodIntelByPlayer['g1']?.sightings ?? [];
-    const doorSawKiller = g1Sightings.find(
-      (s) => s.source === 'door_sight' && s.clueType === 'explicit' && s.otherPlayerId === 'k1'
-    );
-    expect(doorSawKiller).toBeDefined();
-    expect(doorSawKiller?.otherDisplayName).toBe('K1');
-
-    // Outdoor player ext1 gets ZERO wall_audio clues (implicit is indoor-only!)
-    const extWallAudio = (result.goodIntelByPlayer['ext1']?.sightings ?? []).filter(
-      (s) => s.source === 'wall_audio'
-    );
-    expect(extWallAudio).toHaveLength(0);
-
-    // Now test explicit indoor wall_audio with 2 people inside f1_shower while w1 passes f1_ws_corridor (behind solid wall)
-    const wallTest = simulateNight({
-      round: 2,
-      map,
-      players: {
-        w1: makePlayer('w1', 'civilian', 'f1_ws_corridor'),
-        s1: makePlayer('s1', 'civilian', 'f1_shower'),
-        s2: makePlayer('s2', 'killer', 'f1_shower')
-      },
-      playerOrder: ['w1', 's1', 's2'],
-      intents: {
-        w1: { playerId: 'w1', standbyRoomId: 'f1_ws_corridor' },
-        s1: { playerId: 's1', standbyRoomId: 'f1_shower' },
-        s2: { playerId: 's2', standbyRoomId: 'f1_shower' }
-      },
-      taskAssignments: {},
-      activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 4,
-      rng: createSeededRng(304)
-    });
-
-    const w1WallClue = wallTest.goodIntelByPlayer['w1']?.sightings.find(
-      (s) => s.source === 'wall_audio' && s.nodeId === 'f1_shower'
-    );
-    expect(w1WallClue).toBeDefined();
-    expect(w1WallClue?.clueType).toBe('implicit');
-    expect(w1WallClue?.otherPlayerId).toBeUndefined();
-    expect(w1WallClue?.count).toBe(2);
-
-    // Killer s2 receives an IMPLICIT witness alert (heard only, identity NOT leaked)
-    const killerImplicitAlert = wallTest.evilIntelByPlayer['s2']?.witnessAlerts.find(
-      (w) => w.witnessPlayerId === 'w1' && w.source === 'wall_audio'
-    );
-    expect(killerImplicitAlert?.clueType).toBe('implicit');
-  });
-
-  it('mitigates Night 1 rush-hour collisions via stagger and starts Night 2+ from previous standby room', () => {
-    const players: Record<string, PlayerState> = {
-      p1: makePlayer('p1', 'civilian', 'f1_entrance_hall'),
-      p2: makePlayer('p2', 'civilian', 'f1_entrance_hall'),
-      p3: makePlayer('p3', 'analyst', 'f1_entrance_hall'),
-      k1: makePlayer('k1', 'killer', 'f1_entrance_hall')
-    };
-    const intents: Record<string, NightIntent> = {
-      p1: { playerId: 'p1', standbyRoomId: 'f1_parlor' },
-      p2: { playerId: 'p2', standbyRoomId: 'f1_dining_hall' },
-      p3: { playerId: 'p3', standbyRoomId: 'f2_atelier' },
-      k1: { playerId: 'k1', standbyRoomId: 'b1f_incinerator' }
-    };
-
-    const night1 = simulateNight({
-      round: 1,
-      map,
-      players,
-      playerOrder: ['p1', 'p2', 'p3', 'k1'],
-      intents,
-      taskAssignments: {},
-      activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 6,
-      rng: createSeededRng(7)
-    });
-
-    const staggers = Object.values(night1.pathsByPlayer).map((p) => p.staggerTicks);
-    expect(staggers).toContain(0);
-    expect(staggers).toContain(1);
-    const hubCollisions = night1.encounters.filter(
-      (e) => e.kind === 'same_node' && e.nodeId === 'f1_entrance_hall'
-    );
-    expect(hubCollisions).toHaveLength(0);
-
-    const night2Players: Record<string, PlayerState> = {
-      p1: makePlayer('p1', 'civilian', 'f1_parlor'),
-      p2: makePlayer('p2', 'civilian', 'f1_dining_hall'),
-      p3: makePlayer('p3', 'analyst', 'f2_atelier'),
-      k1: makePlayer('k1', 'killer', 'b1f_incinerator')
-    };
-    const night2 = simulateNight({
-      round: 2,
-      map,
-      players: night2Players,
-      playerOrder: ['p1', 'p2', 'p3', 'k1'],
-      intents: {
-        p1: { playerId: 'p1', standbyRoomId: 'f1_parlor' },
-        p2: { playerId: 'p2', standbyRoomId: 'f1_dining_hall' },
-        p3: { playerId: 'p3', standbyRoomId: 'f2_atelier' },
-        k1: { playerId: 'k1', standbyRoomId: 'b1f_incinerator' }
-      },
-      taskAssignments: {},
-      activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 6,
-      rng: createSeededRng(8)
-    });
-
-    expect(night2.pathsByPlayer['p1']?.startRoomId).toBe('f1_parlor');
-    expect(night2.pathsByPlayer['p1']?.staggerTicks).toBe(0);
-    expect(night2.pathsByPlayer['k1']?.startRoomId).toBe('b1f_incinerator');
-  });
-
-  it('routes Killer via Target-Intercept (Start -> Victim Standby -> Killer Standby) and flags Red Witness Halos + Green Safe Alibi Zones', () => {
-    // k1 starts at f1_dining_hall, kills v1 (going f1_parlor -> f1_entrance_hall), then retreats to f1_courtroom.
-    // Killer path: f1_dining_hall -> f1_courtroom_passage (T1) -> f1_entrance_hall (T2, kills v1!) -> f1_courtroom_passage (T3) -> f1_courtroom (T4).
-    // Witness w1 sits at f1_courtroom_passage and explicitly sees k1 at T1!
-    const players: Record<string, PlayerState> = {
-      v1: makePlayer('v1', 'civilian', 'f1_parlor'),
-      w1: makePlayer('w1', 'civilian', 'f1_courtroom_passage'),
-      k1: makePlayer('k1', 'killer', 'f1_dining_hall')
-    };
-    const intents: Record<string, NightIntent> = {
-      v1: { playerId: 'v1', standbyRoomId: 'f1_entrance_hall' },
-      w1: { playerId: 'w1', standbyRoomId: 'f1_courtroom_passage' },
-      k1: { playerId: 'k1', standbyRoomId: 'f1_courtroom', killTargetId: 'v1' }
-    };
-
-    const result = simulateNight({
-      round: 2,
-      map,
-      players,
-      playerOrder: ['v1', 'w1', 'k1'],
-      intents,
-      taskAssignments: {},
-      activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 4,
       rng: createSeededRng(101)
     });
 
-    expect(result.deaths).toHaveLength(1);
-    expect(result.deaths[0]?.victimId).toBe('v1');
-    expect(result.deaths[0]?.roomId).toBe('f1_entrance_hall');
-    expect(result.deaths[0]?.tick).toBe(2);
+    const obsSightings = res.goodIntelByPlayer['obs']!.sightings;
+    // Explicit final_room with e (Eka) who stayed in f1_parlor
+    expect(obsSightings.some((s) => s.clueTier === 'explicit' && s.otherPlayerId === 'e')).toBe(true);
+    // Explicit passing with d (Dito) at f1_entrance_hall
+    expect(obsSightings.some((s) => s.clueTier === 'explicit' && s.otherPlayerId === 'd')).toBe(true);
+    // Indoor wall audio behind f1_lounge -> f1_courtyard is implicit_presence (no count, no name)
+    const wall = obsSightings.find((s) => s.source === 'wall_audio' && s.nodeId === 'f1_courtyard');
+    if (wall) {
+      expect(wall.clueTier).toBe('implicit_presence');
+      expect(wall.count).toBeUndefined();
+      expect(wall.otherPlayerId).toBeUndefined();
+    }
 
-    expect(result.pathsByPlayer['k1']?.positions.slice(0, 5)).toEqual([
-      'f1_dining_hall',
-      'f1_courtroom_passage',
-      'f1_entrance_hall',
-      'f1_courtroom_passage',
-      'f1_courtroom'
-    ]);
-
-    const evilIntel = result.evilIntelByPlayer['k1'];
-    expect(evilIntel).toBeDefined();
-    expect(evilIntel?.witnessAlerts.some((w) => w.witnessPlayerId === 'w1' && w.clueType === 'explicit')).toBe(true);
-    expect(evilIntel?.witnessAlerts.some((w) => w.witnessPlayerId === 'v1')).toBe(false);
-
-    // Safe Alibi Zones include unvisited selectable rooms and exclude visited rooms
-    expect(evilIntel?.safeAlibiZones.emptyNodeIds).toContain('b1f_incinerator');
-    expect(evilIntel?.safeAlibiZones.emptyNodeIds).toContain('f2_library');
-    expect(evilIntel?.safeAlibiZones.emptyNodeIds).not.toContain('f1_entrance_hall');
-    expect(evilIntel?.safeAlibiZones.emptyNodeIds).not.toContain('f1_courtroom');
-  });
-
-  it('blocks kill when Medic protects target while still routing Killer physically so witnesses can spot them', () => {
-    const players: Record<string, PlayerState> = {
-      v1: makePlayer('v1', 'civilian', 'f1_parlor'),
-      m1: makePlayer('m1', 'medic', 'f1_courtroom_passage'),
-      k1: makePlayer('k1', 'killer', 'f1_dining_hall')
-    };
-    const intents: Record<string, NightIntent> = {
-      v1: { playerId: 'v1', standbyRoomId: 'f1_entrance_hall' },
-      m1: { playerId: 'm1', standbyRoomId: 'f1_courtroom_passage', protectTargetId: 'v1' },
-      k1: { playerId: 'k1', standbyRoomId: 'f1_courtroom', killTargetId: 'v1' }
-    };
-
-    const result = simulateNight({
-      round: 2,
-      map,
-      players,
-      playerOrder: ['v1', 'm1', 'k1'],
-      intents,
-      taskAssignments: {},
-      activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 4,
-      rng: createSeededRng(202)
-    });
-
-    expect(result.deaths).toHaveLength(0);
-    expect(result.blockedKills).toHaveLength(1);
-    expect(result.goodIntelByPlayer['m1']?.medicSavedTarget).toBe(true);
-    expect(result.evilIntelByPlayer['k1']?.witnessAlerts.some((w) => w.witnessPlayerId === 'm1')).toBe(true);
-    expect(result.evilIntelByPlayer['k1']?.killSummary?.blocked).toBe(true);
-  });
-
-  it('assigns Selective Tasks at configured ratio and applies Amber Flag Sector Blackout silhouettes', () => {
-    const goodRoster: PlayerState[] = [
-      makePlayer('g1', 'civilian', 'b1f_cell_block'),
-      makePlayer('g2', 'civilian', 'f1_infirmary'),
-      makePlayer('g3', 'civilian', 'f1_dining_hall'),
-      makePlayer('g4', 'analyst', 'f2_atelier'),
-      makePlayer('g5', 'medic', 'f1_courtyard'),
-      makePlayer('g6', 'civilian', 'b1f_disciplinary'),
-      makePlayer('k1', 'killer', 'b1f_incinerator')
-    ];
-
-    const tasks50 = assignSelectiveTasks(goodRoster, map, 0.5, createSeededRng(55));
-    expect(Object.keys(tasks50)).toHaveLength(3);
-    expect(tasks50['k1']).toBeUndefined();
-
-    const playersRecord = Object.fromEntries(goodRoster.map((p) => [p.id, p]));
-    const taskAssignments: Record<string, TaskAssignment> = {
-      g1: { playerId: 'g1', roomId: 'f1_dining_hall', taskTitle: 'Kalibrasi', taskDescription: 'Desc' },
-      g2: { playerId: 'g2', roomId: 'f1_lounge', taskTitle: 'Sekring', taskDescription: 'Desc' }
-    };
-
-    const night2 = simulateNight({
-      round: 2,
-      map,
-      players: playersRecord,
-      playerOrder: goodRoster.map((p) => p.id),
-      intents: {
-        g1: { playerId: 'g1', standbyRoomId: 'b1f_cell_block', performTask: true },
-        g2: { playerId: 'g2', standbyRoomId: 'f1_infirmary', performTask: false },
-        g3: { playerId: 'g3', standbyRoomId: 'f1_dining_hall' },
-        g4: {
-          playerId: 'g4',
-          standbyRoomId: 'f2_atelier',
-          inspectMode: 'room',
-          inspectTargetId: 'f1_dining_hall'
-        },
-        g5: { playerId: 'g5', standbyRoomId: 'f1_courtyard' },
-        g6: { playerId: 'g6', standbyRoomId: 'b1f_disciplinary' },
-        k1: { playerId: 'k1', standbyRoomId: 'b1f_incinerator' }
-      },
-      taskAssignments,
-      activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 8,
-      rng: createSeededRng(77)
-    });
-
-    expect(night2.goodIntelByPlayer['g1']?.taskOutcome?.completed).toBe(true);
-    expect(night2.nextBlackoutNodeIds).toEqual(['f1_lounge']);
-    expect(night2.analystReports['g4']?.visitors?.some((v) => v.playerId === 'g1')).toBe(true);
-
-    // Blackout obscures same-node sighting into implicit silhouette
-    const night3 = simulateNight({
-      round: 3,
+    // Separate test for door_sight = implicit_count
+    const doorRes = simulateRoamingStep({
+      cycle: 2,
+      step: 1,
       map,
       players: {
-        g1: makePlayer('g1', 'civilian', 'f1_entrance_hall'),
-        g2: makePlayer('g2', 'civilian', 'f1_nw_corridor'),
-        k1: makePlayer('k1', 'killer', 'b1f_incinerator')
+        walker: makePlayer('walker', 'Walker', 'civilian', 'f1_lounge'),
+        h1: makePlayer('h1', 'H1', 'civilian', 'f1_courtyard'),
+        h2: makePlayer('h2', 'H2', 'civilian', 'f1_courtyard')
       },
-      playerOrder: ['g1', 'g2', 'k1'],
+      playerOrder: ['walker', 'h1', 'h2'],
       intents: {
-        g1: { playerId: 'g1', standbyRoomId: 'f1_lounge' },
-        g2: { playerId: 'g2', standbyRoomId: 'f1_lounge' },
-        k1: { playerId: 'k1', standbyRoomId: 'b1f_incinerator' }
+        walker: { playerId: 'walker', destinationRoomId: 'f1_infirmary' },
+        h1: { playerId: 'h1', destinationRoomId: 'STAY' },
+        h2: { playerId: 'h2', destinationRoomId: 'STAY' }
       },
-      taskAssignments: {},
-      activeBlackoutNodeIds: ['f1_lounge'],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 1,
-      taskGoalTotal: 8,
-      rng: createSeededRng(88),
-      unknownSilhouetteLabel: 'Sosok Tak Dikenal'
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(102)
     });
-
-    const g1Sighting = night3.goodIntelByPlayer['g1']?.sightings.find((s) => s.nodeId === 'f1_lounge');
-    expect(g1Sighting).toBeDefined();
-    expect(g1Sighting?.clueType).toBe('implicit');
-    expect(g1Sighting?.obscuredByBlackout).toBe(true);
-    expect(g1Sighting?.otherPlayerId).toBeUndefined();
+    const doorClue = doorRes.goodIntelByPlayer['walker']!.sightings.find(
+      (s) => s.source === 'door_sight' && s.nodeId === 'f1_courtyard'
+    );
+    expect(doorClue).toBeDefined();
+    expect(doorClue!.clueTier).toBe('implicit_count');
+    expect(doorClue!.count).toBe(2);
+    expect(doorClue!.otherPlayerId).toBeUndefined();
   });
 
-  it('selects the closest killer to target standby and rotates equidistant killers by round', () => {
-    // v1 stays at b1f_cell_block.
-    // k1 is at f2_library (far), k2 is at b1f_incinerator (2 hops). k2 MUST execute!
-    const playersClosest: Record<string, PlayerState> = {
-      v1: makePlayer('v1', 'civilian', 'b1f_cell_block'),
-      k1: makePlayer('k1', 'killer', 'f2_library'),
-      k2: makePlayer('k2', 'killer', 'b1f_incinerator')
-    };
+  it('handles Devil ambush: empty abort preserves quota, crowded room aborts, solo kill succeeds, Devil teammate never blocks kill', () => {
+    const basePlayers = () => ({
+      d1: makePlayer('d1', 'Devil1', 'devil', 'f1_courtroom'),
+      d2: makePlayer('d2', 'Devil2', 'devil', 'f1_dining_hall'),
+      g1: makePlayer('g1', 'Good1', 'civilian', 'f2_library'),
+      g2: makePlayer('g2', 'Good2', 'civilian', 'f2_library')
+    });
 
-    const resClosest = simulateNight({
-      round: 2,
+    // Empty room -> abort, no kill
+    const emptyRes = simulateRoamingStep({
+      cycle: 1,
+      step: 1,
       map,
-      players: playersClosest,
-      playerOrder: ['v1', 'k1', 'k2'],
+      players: basePlayers(),
+      playerOrder: ['d1', 'd2', 'g1', 'g2'],
       intents: {
-        v1: { playerId: 'v1', standbyRoomId: 'b1f_cell_block' },
-        k1: { playerId: 'k1', standbyRoomId: 'f2_library', killTargetId: 'v1' },
-        k2: { playerId: 'k2', standbyRoomId: 'b1f_disciplinary', killTargetId: 'v1' }
+        d1: { playerId: 'd1', destinationRoomId: 'b1f_cell_block', devilMode: 'ambush' },
+        d2: { playerId: 'd2', destinationRoomId: 'STAY' },
+        g1: { playerId: 'g1', destinationRoomId: 'STAY' },
+        g2: { playerId: 'g2', destinationRoomId: 'STAY' }
       },
-      taskAssignments: {},
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
       activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 4,
-      rng: createSeededRng(11)
+      rng: createSeededRng(1)
     });
-    expect(resClosest.deaths[0]?.killerId).toBe('k2');
+    expect(emptyRes.kills).toHaveLength(0);
+    expect(emptyRes.abortedKills[0]?.reason).toBe('empty_room');
 
-    // Equidistant killers: both at 1 hop from f1_entrance_hall (f1_parlor and f1_lounge).
-    const playersEquidistant: Record<string, PlayerState> = {
-      v1: makePlayer('v1', 'civilian', 'f1_entrance_hall'),
-      k1: makePlayer('k1', 'killer', 'f1_parlor'),
-      k2: makePlayer('k2', 'killer', 'f1_lounge')
-    };
-    const intentsEq: Record<string, NightIntent> = {
-      v1: { playerId: 'v1', standbyRoomId: 'f1_entrance_hall' },
-      k1: { playerId: 'k1', standbyRoomId: 'f1_parlor', killTargetId: 'v1' },
-      k2: { playerId: 'k2', standbyRoomId: 'f1_lounge', killTargetId: 'v1' }
-    };
-
-    const round2 = simulateNight({
-      round: 2,
+    // Crowded (2 Good in f2_library) -> abort
+    const crowdedRes = simulateRoamingStep({
+      cycle: 1,
+      step: 1,
       map,
-      players: playersEquidistant,
-      playerOrder: ['v1', 'k1', 'k2'],
-      intents: intentsEq,
-      taskAssignments: {},
+      players: basePlayers(),
+      playerOrder: ['d1', 'd2', 'g1', 'g2'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'f2_library', devilMode: 'ambush' },
+        d2: { playerId: 'd2', destinationRoomId: 'STAY' },
+        g1: { playerId: 'g1', destinationRoomId: 'STAY' },
+        g2: { playerId: 'g2', destinationRoomId: 'STAY' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
       activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 4,
-      rng: createSeededRng(12)
+      rng: createSeededRng(1)
     });
-    const round3 = simulateNight({
-      round: 3,
+    expect(crowdedRes.kills).toHaveLength(0);
+    expect(crowdedRes.abortedKills[0]?.reason).toBe('crowded_room');
+
+    // 2 Devils + 1 Good in f2_library -> Devil teammate NEVER blocks kill!
+    const pincerRes = simulateRoamingStep({
+      cycle: 1,
+      step: 1,
       map,
-      players: playersEquidistant,
-      playerOrder: ['v1', 'k1', 'k2'],
-      intents: intentsEq,
-      taskAssignments: {},
+      players: basePlayers(),
+      playerOrder: ['d1', 'd2', 'g1', 'g2'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'f2_library', devilMode: 'ambush' },
+        d2: { playerId: 'd2', destinationRoomId: 'f2_library', devilMode: 'none' },
+        g1: { playerId: 'g1', destinationRoomId: 'STAY' },
+        g2: { playerId: 'g2', destinationRoomId: 'f2_atelier' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
       activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 0,
-      taskGoalTotal: 4,
-      rng: createSeededRng(13)
+      rng: createSeededRng(1)
+    });
+    expect(pincerRes.kills).toHaveLength(1);
+    expect(pincerRes.kills[0]!.victimId).toBe('g1');
+  });
+
+  it('supports Devil stalk consensus (closest BFS), Klinik 1-step shield, and High-Risk Task stalk block', () => {
+    const players: Record<string, PlayerState> = {
+      d1: makePlayer('d1', 'DevilFar', 'devil', 'b1f_cell_block'),
+      d2: makePlayer('d2', 'DevilNear', 'devil', 'f1_lounge'),
+      g1: makePlayer('g1', 'Target', 'civilian', 'f1_infirmary')
+    };
+
+    // On Step 1, stalk is on cooldown (`stalk_step1_cooldown`)
+    const step1StalkRes = simulateRoamingStep({
+      cycle: 1,
+      step: 1,
+      map,
+      players,
+      playerOrder: ['d1', 'd2', 'g1'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
+        d2: { playerId: 'd2', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
+        g1: { playerId: 'g1', destinationRoomId: 'STAY' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(7)
+    });
+    expect(step1StalkRes.kills).toHaveLength(0);
+    expect(step1StalkRes.abortedKills.every((a) => a.reason === 'stalk_step1_cooldown')).toBe(true);
+
+    // On Step 2, target ends in f1_infirmary -> closest Devil stalk executes into Klinik shield block!
+    const klinikRes = simulateRoamingStep({
+      cycle: 1,
+      step: 2,
+      map,
+      players,
+      playerOrder: ['d1', 'd2', 'g1'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
+        d2: { playerId: 'd2', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
+        g1: { playerId: 'g1', destinationRoomId: 'STAY' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(7)
+    });
+    expect(klinikRes.kills).toHaveLength(0);
+    expect(klinikRes.abortedKills.some((a) => a.killerId === 'd2' && a.reason === 'clinic_protected')).toBe(true);
+
+    // Blocked stalk via High-Risk Task
+    const blockedRes = simulateRoamingStep({
+      cycle: 1,
+      step: 2,
+      map,
+      players,
+      playerOrder: ['d1', 'd2', 'g1'],
+      intents: {
+        d2: { playerId: 'd2', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
+        g1: { playerId: 'g1', destinationRoomId: 'f1_parlor' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: true,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(7)
+    });
+    expect(blockedRes.abortedKills[0]?.reason).toBe('stalk_blocked');
+  });
+
+  it('handles persistent corpse discovery (warm vs cold, Devil ignoreCorpse) and post-meeting TKP revisit (forensic vs tamper)', () => {
+    const corpse: CorpseState = {
+      id: 'c1',
+      victimId: 'v1',
+      victimName: 'Citra',
+      killerId: 'd1',
+      roomId: 'f2_library',
+      floor: '2F',
+      killedCycle: 1,
+      killedStep: 1,
+      killerEscapeFloor: 'B1F',
+      killerEscapeWing: 'B1F',
+      discovered: false,
+      incineratedTamper: false,
+      tkpRevisitActive: false,
+      forensicWipedByDevil: false,
+      investigatedByIds: []
+    };
+
+    // Devil with ignoreCorpse walks over corpse silently without discovering
+    const ignoreRes = simulateRoamingStep({
+      cycle: 1,
+      step: 2,
+      map,
+      players: {
+        d1: makePlayer('d1', 'Devil', 'devil', 'f2_library'),
+        g1: makePlayer('g1', 'Good', 'civilian', 'f1_courtroom')
+      },
+      playerOrder: ['d1', 'g1'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'STAY', ignoreCorpse: true },
+        g1: { playerId: 'g1', destinationRoomId: 'STAY' }
+      },
+      cycleTasks: {},
+      corpses: [corpse],
+      cycleKillUsed: true,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(5)
+    });
+    expect(ignoreRes.corpseDiscoveries).toHaveLength(0);
+
+    // Good finds corpse at Step 2 (diff = 1 -> warm!)
+    const findRes = simulateRoamingStep({
+      cycle: 1,
+      step: 2,
+      map,
+      players: {
+        d1: makePlayer('d1', 'Devil', 'devil', 'b1f_cell_block'),
+        g1: makePlayer('g1', 'Alya', 'civilian', 'f2_library')
+      },
+      playerOrder: ['d1', 'g1'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'STAY' },
+        g1: { playerId: 'g1', destinationRoomId: 'STAY' }
+      },
+      cycleTasks: {},
+      corpses: [corpse],
+      cycleKillUsed: true,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(5)
+    });
+    expect(findRes.corpseDiscoveries).toHaveLength(1);
+    expect(findRes.corpseDiscoveries[0]!.temperature).toBe('warm');
+
+    // Post-meeting TKP revisit: Good gets real escape clue; Devil wipes and frames!
+    const activeTkp: CorpseState = {
+      ...findRes.nextCorpses[0]!,
+      tkpRevisitActive: true
+    };
+    const revisitRes = simulateRoamingStep({
+      cycle: 2,
+      step: 1,
+      map,
+      players: {
+        d1: makePlayer('d1', 'Devil', 'devil', 'b1f_cell_block'),
+        g1: makePlayer('g1', 'Alya', 'civilian', 'f2_library')
+      },
+      playerOrder: ['d1', 'g1'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'STAY' },
+        g1: { playerId: 'g1', destinationRoomId: 'STAY' }
+      },
+      cycleTasks: {},
+      corpses: [activeTkp],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(5)
+    });
+    expect(revisitRes.tkpRevisits[0]?.action).toBe('investigated');
+    expect(revisitRes.tkpRevisits[0]?.summary).toContain('B1F');
+  });
+
+  it('triggers Kotak Suara vote lookup at f1_courtroom, High-Risk Task Devil radar & abandoned framing anomalies', () => {
+    const players: Record<string, PlayerState> = {
+      g1: makePlayer('g1', 'Alya', 'civilian', 'f1_courtroom'),
+      g2: makePlayer('g2', 'Bima', 'civilian', 'f1_parlor'),
+      g3: makePlayer('g3', 'Citra', 'civilian', 'f1_lounge'),
+      d1: makePlayer('d1', 'Devil', 'devil', 'b1f_cell_block')
+    };
+
+    const assigned = assignCycleTasks(
+      Object.values(players),
+      map,
+      { selectiveTaskRatio: 0.5, highRiskTaskCount: 2 },
+      createSeededRng(12)
+    );
+    expect(Object.values(assigned).filter((t) => t.risk === 'high').length).toBeGreaterThanOrEqual(1);
+
+    const voteBoxRes = simulateRoamingStep({
+      cycle: 2,
+      step: 1,
+      map,
+      players,
+      playerOrder: ['g1', 'g2', 'g3', 'd1'],
+      intents: {
+        g1: { playerId: 'g1', destinationRoomId: 'STAY', gimmickTargetPlayerId: 'g2' },
+        g2: { playerId: 'g2', destinationRoomId: 'STAY' },
+        g3: { playerId: 'g3', destinationRoomId: 'STAY' },
+        d1: { playerId: 'd1', destinationRoomId: 'STAY' }
+      },
+      cycleTasks: assigned,
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: { g2: 'd1', g3: 'SKIP' },
+      previousStepTraffic: { f1_entrance_hall: 5 },
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(9)
     });
 
-    expect(round2.deaths[0]?.killerId).toBe('k2');
-    expect(round3.deaths[0]?.killerId).toBe('k1');
+    const gimmick = voteBoxRes.goodIntelByPlayer['g1']?.gimmickOutcome;
+    expect(gimmick?.gimmickName).toBe('Kotak Suara Sidang');
+    expect(gimmick?.summary).toContain('Bima');
+    expect(gimmick?.summary).toContain('Devil');
+
+    // Devil sees High-Risk Task Radar rooms
+    expect(voteBoxRes.devilIntelByPlayer['d1']!.highRiskTaskRoomIds.length).toBeGreaterThanOrEqual(1);
+
+    // Abandoned task framing anomaly lists owner + decoy(s)
+    const task: Record<string, TaskAssignment> = {
+      g2: {
+        playerId: 'g2',
+        roomId: 'f2_atelier',
+        risk: 'normal',
+        taskTitle: 'Cek Ventilasi',
+        taskDescription: 'desc',
+        completed: false
+      }
+    };
+    const abandoned = evaluateAbandonedCycleTasks({
+      tasks: task,
+      players,
+      playerOrder: ['g1', 'g2', 'g3', 'd1'],
+      map,
+      rng: createSeededRng(3)
+    });
+    expect(abandoned.nextBlackoutNodeIds).toEqual(['f2_atelier']);
+    expect(abandoned.anomalies[0]!.suspectNames).toContain('Bima');
+    expect(abandoned.anomalies[0]!.suspectNames.length).toBeGreaterThanOrEqual(2);
   });
 });

@@ -9,192 +9,174 @@ import {
   type ButtonInteraction,
   type StringSelectMenuInteraction
 } from 'discord.js';
+import { getRoomGimmick } from '../config/gimmicks.js';
 import { getSelectableNodes } from '../config/mapLoader.js';
 import { getTheme } from '../config/themes.js';
 import { getAlivePlayers } from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
+import type { DevilActionMode } from '../engine/types.js';
 import { CUSTOM_IDS } from './dashboardManager.js';
-import type { GameController, GuildSession, NightActionDraft } from './gameController.js';
+import type { GameController, GuildSession, PlayerStepDraft } from './gameController.js';
 
-function buildNightActionPanel(
+function buildSpecialActionPanel(
   controller: GameController,
   session: GuildSession,
   playerId: string,
-  draft: NightActionDraft
+  draft: PlayerStepDraft
 ): {
   embeds: EmbedBuilder[];
   components: Array<ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>>;
 } {
   const state = session.state;
   const player = state.players[playerId]!;
-  const theme = getTheme(state.config.themeId);
-  const roleCopy = theme.roles[player.role ?? 'civilian'];
   const nodeMap = getNodeMap(controller.map);
-  const task = state.currentNightTasks[playerId];
-  const isSubmitted = state.nightIntents[playerId] !== undefined;
+  const currentRoomName = nodeMap.get(player.currentRoom)?.name ?? player.currentRoom;
+  const task = state.cycleTasks[playerId];
+  const alive = getAlivePlayers(state);
+  const lines: string[] = [`📍 Lokasi Saat Ini: **${currentRoomName}**`];
+  const components: Array<ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>> = [];
 
-  const standbyName = nodeMap.get(draft.standbyRoomId)?.name ?? draft.standbyRoomId;
-  const startName =
-    nodeMap.get(state.round === 1 ? controller.map.hubNodeId : player.currentRoom)?.name ??
-    player.currentRoom;
-
-  const lines: string[] = [
-    `🎭 Peran: **${roleCopy.name}**`,
-    `📍 Posisi Awal Malam Ini: **${startName}**`,
-    `🛏️ Ruang Standby Pilihan: **${standbyName}**`,
-    isSubmitted ? '✅ Status: **Terkunci** (masih bisa diubah sebelum malam berakhir).' : '⏳ Status: **Belum Dikunci** — tekan **Kunci & Kirim Aksi** di bawah.'
-  ];
-
-  if (task) {
-    const taskRoom = nodeMap.get(task.roomId)?.name ?? task.roomId;
+  if (player.faction === 'EVIL') {
+    const modeLabel =
+      draft.devilMode === 'ambush'
+        ? '🗡️ Sergap Ruangan (Ambush)'
+        : draft.devilMode === 'stalk'
+          ? '👣 Buru Target (Stalk)'
+          : '👁️ Jalan Normal';
     lines.push(
-      `🔧 **Tugas Selektif:** **${task.taskTitle}** di **${taskRoom}** — Status: ${
-        draft.performTask ? '✅ Akan Dikerjakan' : '⚠️ Dilewati (Beresiko Anomali Sektor)'
-      }`
+      `🩸 Kuota Eliminasi Siklus ${state.cycle}: ${state.cycleKillUsed ? '**Sudah Terpakai**' : '**Tersedia (1 kill)**'}`,
+      `⚙️ Mode Langkah Ini: **${modeLabel}**`,
+      `🙈 Abaikan Mayat: **${draft.ignoreCorpse ? 'ON (Lewati tanpa alarm)' : 'OFF (Lapor otomatis)'}**`
     );
-  }
 
-  if (player.role === 'killer') {
-    const noKill = state.round === 1 && state.config.night1NoKill;
-    if (noKill) {
-      lines.push('🛡️ **Malam 1 Tanpa Eliminasi** — pilih ruang standby untuk membangun jejak awal.');
+    if (state.step <= 1) {
+      lines.push('ℹ️ *Buru Target aktif mulai Langkah 2; di Langkah 1 gunakan Sergap Ruangan.*');
+    } else if (state.devilStalkBlockedNextStep) {
+      lines.push('⚠️ *Mode Buru Target sedang diblokir tugas risiko tinggi pada langkah ini.*');
+    }
+
+    // Live High-Risk Task Radar for Devil
+    const highRiskRooms = Object.values(state.cycleTasks)
+      .filter((t) => !t.completed && t.risk === 'high' && state.players[t.playerId]?.alive)
+      .map((t) => nodeMap.get(t.roomId)?.shortLabel ?? t.roomId);
+    lines.push(
+      highRiskRooms.length > 0
+        ? `📡 **Radar Tugas Tinggi:** ${highRiskRooms.join(', ')}`
+        : '📡 **Radar Tugas Tinggi:** Tidak ada tugas risiko tinggi tersisa.'
+    );
+
+    // Multi-Devil live teammate visibility + private thread link
+    const mates = alive.filter((p) => p.faction === 'EVIL' && p.id !== playerId);
+    if (mates.length > 0) {
+      const evilThreadId = controller.getEvilThreadId(session.guildId);
+      if (evilThreadId) {
+        lines.push(`💬 **Koordinasi Devil:** <#${evilThreadId}>`);
+      }
+      for (const mate of mates) {
+        const mateDraft = session.drafts.get(mate.id);
+        const mateRoom = nodeMap.get(mate.currentRoom)?.shortLabel ?? mate.currentRoom;
+        const destLabel =
+          !mateDraft || mateDraft.destinationRoomId === 'STAY'
+            ? 'Diam / belum pilih'
+            : (nodeMap.get(mateDraft.destinationRoomId)?.shortLabel ?? mateDraft.destinationRoomId);
+        const mateMode = mateDraft?.devilMode ?? 'none';
+        lines.push(`🤝 **${mate.displayName}** (di ${mateRoom}) → **${destLabel}** [${mateMode}]`);
+      }
+    }
+
+    // Mode dropdown
+    const modeMenu = new StringSelectMenuBuilder()
+      .setCustomId(CUSTOM_IDS.DEVIL_MODE_SELECT)
+      .setPlaceholder('Pilih Mode Devil Langkah Ini')
+      .addOptions([
+        { label: 'Jalan Normal', description: 'Berpindah biasa tanpa eliminasi', value: 'none', default: draft.devilMode === 'none' },
+        { label: 'Sergap Ruangan (Ambush)', description: 'Bunuh jika berakhir bersama tepat 1 Manusia (tidak buang kuota bila gagal)', value: 'ambush', default: draft.devilMode === 'ambush' },
+        { label: 'Buru Target (Stalk)', description: 'Kejar BFS ke ruangan tujuan target langkah ini', value: 'stalk', default: draft.devilMode === 'stalk' }
+      ]);
+    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(modeMenu));
+
+    if (draft.devilMode === 'stalk') {
+      const goodTargets = alive.filter((p) => p.faction === 'GOOD');
+      if (goodTargets.length > 0) {
+        const targetMenu = new StringSelectMenuBuilder()
+          .setCustomId(CUSTOM_IDS.DEVIL_TARGET_SELECT)
+          .setPlaceholder('Pilih Target Buru')
+          .addOptions(
+            goodTargets.slice(0, 25).map((t) => ({
+              label: t.displayName,
+              value: t.id,
+              default: draft.devilTargetId === t.id
+            }))
+          );
+        components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(targetMenu));
+      }
+    }
+
+    // Blackout switch target selector for Devil (ext_warehouse / ext_sunroom)
+    const selectableRooms = getSelectableNodes(controller.map).slice(0, 25);
+    const blackoutMenu = new StringSelectMenuBuilder()
+      .setCustomId(CUSTOM_IDS.GIMMICK_ROOM_SELECT)
+      .setPlaceholder('Target Saklar Blackout (jika masuk Gudang Luar / Sunroom)')
+      .addOptions(
+        selectableRooms.map((r) => ({
+          label: r.name,
+          value: r.id,
+          default: draft.gimmickTargetRoomId === r.id
+        }))
+      );
+    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(blackoutMenu));
+
+    components.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.DEVIL_IGNORE_CORPSE_TOGGLE)
+          .setLabel(draft.ignoreCorpse ? '✅ Abaikan Mayat: ON' : '🙈 Abaikan Mayat: OFF')
+          .setStyle(draft.ignoreCorpse ? ButtonStyle.Success : ButtonStyle.Secondary)
+      )
+    );
+  } else {
+    // Good player panel: Task status + current room gimmick + vote-box target selector
+    if (task) {
+      const taskRoom = nodeMap.get(task.roomId)?.name ?? task.roomId;
+      const riskLabel = task.risk === 'high' ? '⚠️ RISIKO TINGGI (Terbaca Radar Devil)' : 'Normal';
+      lines.push(
+        `🔧 **Tugas Siklus Ini:** **${task.taskTitle}** di **${taskRoom}** [${riskLabel}]`,
+        `Status: ${task.completed ? `✅ Selesai (${task.rewardClue ?? ''})` : '⏳ Belum dikerjakan — otomatis selesai saat kamu mengakhiri langkah di ruangan itu.'}`
+      );
     } else {
-      const targetName = draft.killTargetId
-        ? state.players[draft.killTargetId]?.displayName ?? draft.killTargetId
-        : '_Belum dipilih_';
-      lines.push(`🗡️ Target Cegat: **${targetName}**`);
+      lines.push('🔧 **Tugas Siklus Ini:** Tidak ada tugas khusus (bebas berpatroli atau cek gimmick).');
     }
-  } else if (player.role === 'medic') {
-    const targetName = draft.protectTargetId
-      ? state.players[draft.protectTargetId]?.displayName ?? draft.protectTargetId
-      : '_Belum dipilih_';
-    const forbiddenName = player.lastProtectedTargetId
-      ? state.players[player.lastProtectedTargetId]?.displayName
-      : null;
-    lines.push(`🛡️ Target Perlindungan: **${targetName}**`);
-    if (forbiddenName) {
-      lines.push(`_(Tidak bisa melindungi **${forbiddenName}** dua malam berturut-turut)_`);
+
+    const activeGimmick = getRoomGimmick(player.currentRoom);
+    if (activeGimmick) {
+      lines.push(`✨ **Gimmick Ruangan Ini (${activeGimmick.name}):** ${activeGimmick.shortDesc}`);
     }
-  } else if (player.role === 'analyst') {
-    let inspectLabel = '_Belum dipilih_';
-    if (draft.inspectMode === 'room' && draft.inspectTargetId) {
-      inspectLabel = `Ruang ${nodeMap.get(draft.inspectTargetId)?.name ?? draft.inspectTargetId}`;
-    } else if (draft.inspectMode === 'player' && draft.inspectTargetId) {
-      inspectLabel = `Pemain ${state.players[draft.inspectTargetId]?.displayName ?? draft.inspectTargetId}`;
+
+    const otherPlayers = alive.filter((p) => p.id !== playerId);
+    if (otherPlayers.length > 0) {
+      const targetMenu = new StringSelectMenuBuilder()
+        .setCustomId(CUSTOM_IDS.GIMMICK_PLAYER_SELECT)
+        .setPlaceholder('Target Kotak Suara (jika berakhir di Ruang Sidang)')
+        .addOptions(
+          otherPlayers.slice(0, 25).map((p) => ({
+            label: p.displayName,
+            description: 'Cek pilihan voting anonim pemain ini di rapat terakhir',
+            value: p.id,
+            default: draft.gimmickTargetPlayerId === p.id
+          }))
+        );
+      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(targetMenu));
     }
-    lines.push(`🔍 Target Pantauan: **${inspectLabel}**`);
   }
 
   const embed = new EmbedBuilder()
-    .setColor(player.faction === 'EVIL' ? 0xf43f5e : 0x22d3ee)
-    .setTitle(`🌙 Panel Aksi Malam ${state.round}`)
+    .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x5c4b3b)
+    .setTitle(
+      player.faction === 'EVIL'
+        ? `🩸 Aksi Khusus Devil — Siklus ${state.cycle} · Langkah ${state.step}`
+        : `⚡ Aksi Khusus & Tugas — Siklus ${state.cycle} · Langkah ${state.step}`
+    )
     .setDescription(lines.join('\n'));
-
-  const components: Array<
-    ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>
-  > = [];
-
-  // 1. Standby Room selector (all 24 selectable destination rooms across B1F, 1F, Exterior, and 2F)
-  const selectableRooms = getSelectableNodes(controller.map);
-  const standbySelect = new StringSelectMenuBuilder()
-    .setCustomId(CUSTOM_IDS.NIGHT_STANDBY)
-    .setPlaceholder('Pilih Ruang Standby Malam Ini')
-    .addOptions(
-      selectableRooms.slice(0, 25).map((node) => ({
-        label: node.name,
-        description: node.isOutdoor ? `${node.wing} • Area Luar` : node.wing,
-        value: node.id,
-        default: draft.standbyRoomId === node.id
-      }))
-    );
-  components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(standbySelect));
-
-  // 2. Role-specific selector
-  const alive = getAlivePlayers(state);
-  if (player.role === 'killer' && !(state.round === 1 && state.config.night1NoKill)) {
-    const validTargets = alive.filter((p) => p.faction !== 'EVIL');
-    if (validTargets.length > 0) {
-      const killSelect = new StringSelectMenuBuilder()
-        .setCustomId(CUSTOM_IDS.NIGHT_KILL)
-        .setPlaceholder('Pilih Target Eliminasi (Cegat Ruang Tujuan)')
-        .addOptions(
-          validTargets.map((t) => ({
-            label: t.displayName,
-            value: t.id,
-            default: draft.killTargetId === t.id
-          }))
-        );
-      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(killSelect));
-    }
-  } else if (player.role === 'medic') {
-    const validTargets = alive.filter((p) => p.id !== player.lastProtectedTargetId);
-    if (validTargets.length > 0) {
-      const protectSelect = new StringSelectMenuBuilder()
-        .setCustomId(CUSTOM_IDS.NIGHT_PROTECT)
-        .setPlaceholder('Pilih Pemain untuk Dilindungi')
-        .addOptions(
-          validTargets.map((t) => ({
-            label: t.id === playerId ? `${t.displayName} (Diri Sendiri)` : t.displayName,
-            value: t.id,
-            default: draft.protectTargetId === t.id
-          }))
-        );
-      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(protectSelect));
-    }
-  } else if (player.role === 'analyst') {
-    const roomSelect = new StringSelectMenuBuilder()
-      .setCustomId(CUSTOM_IDS.NIGHT_INSPECT_ROOM)
-      .setPlaceholder('Pantau 1 Ruangan (Lihat Pengunjung)')
-      .addOptions(
-        selectableRooms.slice(0, 25).map((n) => ({
-          label: n.name,
-          description: 'Lihat siapa saja yang melintas di ruangan ini',
-          value: n.id,
-          default: draft.inspectMode === 'room' && draft.inspectTargetId === n.id
-        }))
-      );
-    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(roomSelect));
-
-    const otherAlive = alive.filter((p) => p.id !== playerId);
-    if (otherAlive.length > 0) {
-      const playerSelect = new StringSelectMenuBuilder()
-        .setCustomId(CUSTOM_IDS.NIGHT_INSPECT_PLAYER)
-        .setPlaceholder('ATAU Pantau 1 Pemain (Lacak Jejak)')
-        .addOptions(
-          otherAlive.slice(0, 25).map((p) => ({
-            label: p.displayName,
-            description: 'Lacak jejak pergerakan ruangan pemain ini',
-            value: p.id,
-            default: draft.inspectMode === 'player' && draft.inspectTargetId === p.id
-          }))
-        );
-      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(playerSelect));
-    }
-  }
-
-  // 3. Action buttons (Task 1-click toggle + Submit Lock)
-  const buttonRow = new ActionRowBuilder<ButtonBuilder>();
-  if (task) {
-    const taskRoomShort = nodeMap.get(task.roomId)?.shortLabel ?? task.roomId;
-    buttonRow.addComponents(
-      new ButtonBuilder()
-        .setCustomId(CUSTOM_IDS.NIGHT_TASK_TOGGLE)
-        .setLabel(
-          draft.performTask
-            ? `✅ Kerjakan: ${task.taskTitle} (${taskRoomShort})`
-            : `🔧 Mampir Tugas: ${task.taskTitle} (${taskRoomShort})`
-        )
-        .setStyle(draft.performTask ? ButtonStyle.Success : ButtonStyle.Secondary)
-    );
-  }
-
-  buttonRow.addComponents(
-    new ButtonBuilder()
-      .setCustomId(CUSTOM_IDS.NIGHT_SUBMIT)
-      .setLabel('Kunci & Kirim Aksi Malam')
-      .setStyle(ButtonStyle.Primary)
-  );
-  components.push(buttonRow);
 
   return { embeds: [embed], components };
 }
@@ -216,7 +198,27 @@ export async function handleButtonInteraction(
     return;
   }
 
-  // Lobby & Game-Over controls
+  const isManager = controller.canManageSession(guild.id, interaction.user.id, interaction.memberPermissions);
+
+  // Lobby Host-gated controls
+  if (
+    id === CUSTOM_IDS.RESET_LOBBY ||
+    id === CUSTOM_IDS.CFG_EVIL_COUNT ||
+    id === CUSTOM_IDS.CFG_ROAM_STEPS ||
+    id === CUSTOM_IDS.CFG_STEP_DURATION ||
+    id === CUSTOM_IDS.CFG_MEETING_DURATION ||
+    id === CUSTOM_IDS.CFG_THEME ||
+    id === CUSTOM_IDS.START_GAME
+  ) {
+    if (!isManager) {
+      await interaction.reply({
+        content: '⛔ Hanya **Host Lobby** atau admin server yang bisa mengatur/memulai sesi.',
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+  }
+
   if (id === CUSTOM_IDS.RESET_LOBBY) {
     await interaction.deferUpdate();
     await controller.openOrResetLobby(guild);
@@ -226,37 +228,54 @@ export async function handleButtonInteraction(
   if (id === CUSTOM_IDS.TOGGLE_SPECTATOR) {
     const isSpec = await controller.toggleSpectator(guild, interaction.user.id);
     await interaction.reply({
-      content: isSpec
-        ? '👀 Kamu sekarang masuk **Mode Penonton** (tidak ikut dapat role).'
-        : '🎮 Kamu kembali jadi **Pemain Aktif** di Lobby.',
+      content: isSpec ? '👀 Kamu masuk **Mode Penonton**.' : '🎮 Kamu kembali jadi **Pemain Aktif**.',
       flags: MessageFlags.Ephemeral
     });
     return;
   }
 
-  if (id === CUSTOM_IDS.CFG_NIGHT1_NOKILL) {
-    await interaction.deferUpdate();
-    await controller.cycleLobbyConfig(guild, 'night1NoKill');
+  if (id === CUSTOM_IDS.VOTE_TRANSFER_HOST) {
+    const res = await controller.castHostTransferVote(guild, interaction.user.id);
+    if (res.required === 0) {
+      await interaction.reply({
+        content: 'Vote ganti Host hanya tersedia saat ada minimal 2 pemain aktif di Lobby.',
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+    const newHostName = res.newHostId ? (session.state.players[res.newHostId]?.displayName ?? res.newHostId) : '?';
+    await interaction.reply({
+      content: res.transferred
+        ? `👑 Host berhasil dipindahkan ke **${newHostName}**!`
+        : `🔁 Suara ganti Host tercatat (**${res.votes}/${res.required}**).`,
+      flags: MessageFlags.Ephemeral
+    });
     return;
   }
+
   if (id === CUSTOM_IDS.CFG_EVIL_COUNT) {
     await interaction.deferUpdate();
     await controller.cycleLobbyConfig(guild, 'evilCount');
     return;
   }
-  if (id === CUSTOM_IDS.CFG_TASK_RATIO) {
+  if (id === CUSTOM_IDS.CFG_ROAM_STEPS) {
     await interaction.deferUpdate();
-    await controller.cycleLobbyConfig(guild, 'taskRatio');
+    await controller.cycleLobbyConfig(guild, 'roamSteps');
+    return;
+  }
+  if (id === CUSTOM_IDS.CFG_STEP_DURATION) {
+    await interaction.deferUpdate();
+    await controller.cycleLobbyConfig(guild, 'stepDuration');
+    return;
+  }
+  if (id === CUSTOM_IDS.CFG_MEETING_DURATION) {
+    await interaction.deferUpdate();
+    await controller.cycleLobbyConfig(guild, 'meetingDuration');
     return;
   }
   if (id === CUSTOM_IDS.CFG_THEME) {
     await interaction.deferUpdate();
     await controller.cycleLobbyConfig(guild, 'theme');
-    return;
-  }
-  if (id === CUSTOM_IDS.CFG_NIGHT_DURATION) {
-    await interaction.deferUpdate();
-    await controller.cycleLobbyConfig(guild, 'nightDuration');
     return;
   }
 
@@ -265,19 +284,26 @@ export async function handleButtonInteraction(
     const res = await controller.startMatch(guild);
     await interaction.editReply(
       res.ok
-        ? '🕯️ Game dimulai! Semua mic VC sudah di-mute. Tekan **Cek Role & Info** atau **Aksi Malam**.'
+        ? '🕯️ Permainan dimulai! Rapat awal dibuka di **Ruang Sidang**.'
         : `⚠️ ${res.error ?? 'Tidak bisa memulai game.'}`
     );
     return;
   }
 
-  // Persistent Check Role & Info (clickable ANYTIME during match)
+  if (id === CUSTOM_IDS.BRIEFING_READY) {
+    // Immediate deferUpdate() before heavy transition (VC mute + overview pre-render)
+    await interaction.deferUpdate();
+    await controller.toggleBriefingReady(guild, interaction.user.id);
+    return;
+  }
+
+  // Persistent identity card (clickable anytime)
   if (id === CUSTOM_IDS.CHECK_ROLE) {
     const player = session.state.players[interaction.user.id];
     const theme = getTheme(session.state.config.themeId);
     if (!player || player.spectator || !player.role || !player.faction) {
       await interaction.reply({
-        content: '👀 Kamu berstatus **Penonton (Spectator)** di sesi ini.',
+        content: '👀 Kamu berstatus **Penonton (Spectator)**.',
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -289,36 +315,47 @@ export async function handleButtonInteraction(
     const roomName = nodeMap.get(player.currentRoom)?.name ?? player.currentRoom;
 
     const lines = [
-      `🎭 **Peran:** ${roleCopy.name} (${factionCopy.name})`,
+      `🎭 **Identitas:** ${roleCopy.name} (${factionCopy.name})`,
       `📖 ${roleCopy.shortDesc}`,
-      `🧭 **Instruksi Malam:** ${roleCopy.nightInstruction}`,
-      `📍 **Posisi Terakhir:** ${roomName}`,
-      `❤️ **Status:** ${player.alive ? 'Hidup' : `Gugur (Ronde ${player.deathRound ?? '?'})`}`
+      `🧭 ${roleCopy.stepInstruction}`,
+      `📍 **Lokasi Terakhir:** ${roomName}`,
+      `❤️ **Status:** ${player.alive ? 'Hidup' : `Gugur (Siklus ${player.deathCycle ?? '?'})`}`
     ];
 
     if (player.faction === 'EVIL') {
-      const teammates = Object.values(session.state.players)
+      const mates = Object.values(session.state.players)
         .filter((p) => p.faction === 'EVIL' && p.id !== player.id)
         .map((p) => p.displayName);
-      if (teammates.length > 0) {
-        lines.push(`🤝 **Rekan ${factionCopy.name}:** ${teammates.join(', ')}`);
+      if (mates.length > 0) {
+        lines.push(`🤝 **Rekan Devil:** ${mates.join(', ')}`);
+      }
+      const evilThreadId = controller.getEvilThreadId(guild.id);
+      if (evilThreadId) {
+        lines.push(`💬 **Thread Koordinasi:** <#${evilThreadId}>`);
+      }
+    } else {
+      const task = session.state.cycleTasks[player.id];
+      if (task) {
+        const taskRoom = nodeMap.get(task.roomId)?.name ?? task.roomId;
+        lines.push(
+          `🔧 **Tugas Siklus ${session.state.cycle}:** **${task.taskTitle}** di **${taskRoom}** [${task.risk === 'high' ? 'RISIKO TINGGI' : 'Normal'}] — ${task.completed ? '✅ Selesai' : '⏳ Belum'}`
+        );
       }
     }
 
     const embed = new EmbedBuilder()
-      .setColor(player.faction === 'EVIL' ? 0xf43f5e : 0x38bdf8)
+      .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x3f6a58)
       .setTitle(`Kartu Identitas — ${player.displayName}`)
       .setDescription(lines.join('\n'));
-
     await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
     return;
   }
 
-  // Ephemeral Night Action Panel
-  if (id === CUSTOM_IDS.NIGHT_PANEL) {
-    if (session.state.phase !== 'NIGHT_PREP' && session.state.phase !== 'NIGHT_ACTION') {
+  // Ephemeral Special Action Panel (Devil dual-mode / Good task & gimmick target)
+  if (id === CUSTOM_IDS.SPECIAL_ACTION) {
+    if (session.state.phase !== 'ROAMING_STEP' && session.state.phase !== 'BRIEFING_MEETING') {
       await interaction.reply({
-        content: 'Aksi Malam hanya tersedia saat fase Malam.',
+        content: 'Aksi Khusus hanya tersedia saat Briefing atau langkah Roaming.',
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -326,61 +363,38 @@ export async function handleButtonInteraction(
     const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
     if (!draft) {
       await interaction.reply({
-        content: 'Kamu tidak bisa mengirim aksi malam (Penonton atau sudah gugur).',
+        content: 'Kamu tidak bisa memakai Aksi Khusus (Penonton atau sudah gugur).',
         flags: MessageFlags.Ephemeral
       });
       return;
     }
-
-    const panel = buildNightActionPanel(controller, session, interaction.user.id, draft);
+    const panel = buildSpecialActionPanel(controller, session, interaction.user.id, draft);
     await interaction.reply({ ...panel, flags: MessageFlags.Ephemeral });
     return;
   }
 
-  if (id === CUSTOM_IDS.NIGHT_TASK_TOGGLE) {
-    if (
-      session.transitioning ||
-      (session.state.phase !== 'NIGHT_PREP' && session.state.phase !== 'NIGHT_ACTION')
-    ) {
-      await interaction.update({
-        content: '⚠️ Fase malam sudah berakhir.',
-        embeds: [],
-        components: []
-      });
+  if (id === CUSTOM_IDS.DEVIL_IGNORE_CORPSE_TOGGLE) {
+    if (session.transitioning || session.state.phase !== 'ROAMING_STEP') {
+      await interaction.update({ content: '⚠️ Langkah sudah selesai.', embeds: [], components: [] });
       return;
     }
     const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
     if (!draft) {
-      await interaction.reply({ content: 'Sesi malam sudah berakhir.', flags: MessageFlags.Ephemeral });
+      await interaction.update({ content: '⚠️ Sesi tidak aktif.', embeds: [], components: [] });
       return;
     }
-    draft.performTask = !draft.performTask;
-    const panel = buildNightActionPanel(controller, session, interaction.user.id, draft);
+    draft.ignoreCorpse = !draft.ignoreCorpse;
+    const panel = buildSpecialActionPanel(controller, session, interaction.user.id, draft);
     await interaction.update(panel);
     return;
   }
 
-  if (id === CUSTOM_IDS.NIGHT_SUBMIT) {
-    // Acknowledge immediately to respect Discord's 3-second interaction deadline
-    // even when this final submission triggers pre-rendering + bulk VC unmuting.
-    await interaction.deferUpdate();
-    const ok = await controller.lockPlayerNightIntent(guild, interaction.user.id);
-    await interaction.editReply({
-      content: ok
-        ? '✅ **Aksi malam kamu sudah terkunci!** Tunggu pemain lain atau timer selesai.'
-        : '⚠️ Fase malam sudah ditutup.',
-      embeds: [],
-      components: []
-    });
-    return;
-  }
-
-  // View Morning Map & Log — STRICTLY serves pre-rendered RAM Buffer (ZERO on-demand rendering!)
-  if (id === CUSTOM_IDS.MORNING_MAP) {
-    const sim = session.state.lastNightResult;
-    if (!sim || (session.state.phase !== 'DAY_REPORT' && session.state.phase !== 'DISCUSSION_VOTE')) {
+  // VIEW_PERSONAL_MAP — STRICTLY serves pre-rendered RAM buffer (ZERO on-demand rendering!)
+  if (id === CUSTOM_IDS.VIEW_PERSONAL_MAP) {
+    const sim = session.state.lastStepResult;
+    if (!sim) {
       await interaction.reply({
-        content: 'Peta pagi belum tersedia saat ini.',
+        content: 'Belum ada hasil langkah yang selesai.',
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -388,15 +402,13 @@ export async function handleButtonInteraction(
 
     const player = session.state.players[interaction.user.id];
     const nodeMap = getNodeMap(controller.map);
-
     const ext = session.renderCache.getFormat();
+
     if (!player || player.spectator || !player.alive) {
       const pubBuf = session.renderCache.getPublicMap();
-      const files = pubBuf
-        ? [new AttachmentBuilder(pubBuf, { name: `lockstep-public.${ext}` })]
-        : [];
+      const files = pubBuf ? [new AttachmentBuilder(pubBuf, { name: `lockstep-public.${ext}` })] : [];
       await interaction.reply({
-        content: '👀 Kamu hanya melihat **Peta Publik** karena berstatus Penonton / sudah gugur.',
+        content: '👀 Kamu hanya melihat **Denah Publik** (Penonton / Gugur).',
         files,
         flags: MessageFlags.Ephemeral
       });
@@ -404,167 +416,118 @@ export async function handleButtonInteraction(
     }
 
     const buf = session.renderCache.getPlayerMap(player.id);
-    const files = buf
-      ? [new AttachmentBuilder(buf, { name: `lockstep-personal.${ext}` })]
-      : [];
-
+    const files = buf ? [new AttachmentBuilder(buf, { name: `lockstep-personal.${ext}` })] : [];
+    const lines: string[] = [];
     const goodIntel = sim.goodIntelByPlayer[player.id];
-    const evilIntel = sim.evilIntelByPlayer[player.id];
-    const logLines: string[] = [];
+    const devilIntel = sim.devilIntelByPlayer[player.id];
 
     if (goodIntel) {
-      const routeNodes = goodIntel.path.waypoints
-        .map((w) => `${nodeMap.get(w.roomId)?.shortLabel ?? w.roomId} (t${w.tick})`)
-        .join(' → ');
-      logLines.push(`🧭 **Rute Kamu:** ${routeNodes}`);
+      const startName = nodeMap.get(goodIntel.path.startRoomId)?.shortLabel ?? goodIntel.path.startRoomId;
+      const endName = nodeMap.get(goodIntel.path.endRoomId)?.shortLabel ?? goodIntel.path.endRoomId;
+      lines.push(`🧭 **Jejak Langkah Ini:** ${startName} → ${endName}`);
 
       if (goodIntel.sightings.length === 0) {
-        logLines.push('👁️ **Petunjuk Malam:** Tidak melihat atau mendengar siapa pun semalam.');
+        lines.push('👁️ **Petunjuk 3 Tingkat:** Tidak melihat atau mendengar siapa pun.');
       } else {
-        logLines.push('👁️ **Petunjuk Malam:**');
+        lines.push('👁️ **Petunjuk 3 Tingkat:**');
         for (const s of goodIntel.sightings) {
           const where =
-            s.kind === 'same_node' && s.nodeId
-              ? nodeMap.get(s.nodeId)?.name ?? s.nodeId
-              : s.edge
-                ? `koridor ${nodeMap.get(s.edge[0])?.shortLabel ?? s.edge[0]} ↔ ${nodeMap.get(s.edge[1])?.shortLabel ?? s.edge[1]}`
-                : 'koridor';
-          if (s.clueType === 'explicit') {
-            const verb = s.source === 'door_sight' ? 'melihat lewat pintu' : 'berpapasan dengan';
-            logLines.push(`• **t${s.tick}** di **${where}**: ${verb} **${s.otherDisplayName}** *(Eksplisit)*`);
-          } else if (s.source === 'wall_audio') {
-            logLines.push(
-              `• **t${s.tick}** dari balik dinding **${where}**: terdengar suara **${s.count} orang** *(Implisit — tanpa identitas)*`
-            );
+            s.source === 'edge_swap' && s.edge
+              ? `koridor ${nodeMap.get(s.edge[0])?.shortLabel ?? s.edge[0]} ↔ ${nodeMap.get(s.edge[1])?.shortLabel ?? s.edge[1]}`
+              : (nodeMap.get(s.nodeId ?? '')?.name ?? s.nodeId ?? 'koridor');
+          if (s.clueTier === 'explicit') {
+            lines.push(`• **t${s.tick}** di **${where}**: berpapasan/sekamar dengan **${s.otherDisplayName}** *(Eksplisit)*`);
+          } else if (s.clueTier === 'implicit_count') {
+            lines.push(`• **t${s.tick}** lewat pintu **${where}**: terlihat **${s.count} orang** *(Implisit Lv2)*`);
           } else {
-            logLines.push(`• **t${s.tick}** di **${where}**: siluet gelap tanpa identitas *(Implisit)*`);
+            lines.push(`• **t${s.tick}** dekat **${where}**: ada **suara/kehadiran orang** *(Implisit Lv1)*`);
           }
         }
       }
 
-      if (goodIntel.taskOutcome) {
-        if (goodIntel.taskOutcome.completed) {
-          logLines.push(`✅ **Tugas Selesai:** ${goodIntel.taskOutcome.localClue ?? ''}`);
-        } else {
-          logLines.push(`⚠️ **Tugas Tidak Selesai:** ${goodIntel.taskOutcome.taskTitle}`);
-        }
+      if (goodIntel.gimmickOutcome) {
+        lines.push(`✨ **${goodIntel.gimmickOutcome.gimmickName}:** ${goodIntel.gimmickOutcome.summary}`);
+      }
+      if (goodIntel.taskCompletion) {
+        lines.push(`✅ **Tugas Selesai (${goodIntel.taskCompletion.taskTitle}):** ${goodIntel.taskCompletion.rewardClue}`);
+      }
+      if (goodIntel.tkpRevisit) {
+        lines.push(`🔍 **Investigasi TKP:** ${goodIntel.tkpRevisit.summary}`);
+      }
+    } else if (devilIntel) {
+      const startName = nodeMap.get(devilIntel.path.startRoomId)?.shortLabel ?? devilIntel.path.startRoomId;
+      const endName = nodeMap.get(devilIntel.path.endRoomId)?.shortLabel ?? devilIntel.path.endRoomId;
+      lines.push(`🩸 **Jejak Aslimu:** ${startName} → ${endName}`);
+
+      if (devilIntel.killSummary) {
+        const roomName = nodeMap.get(devilIntel.killSummary.roomId)?.name ?? devilIntel.killSummary.roomId;
+        lines.push(`🗡️ **Eliminasi Sukses (${devilIntel.killSummary.mode}):** **${devilIntel.killSummary.targetName}** di **${roomName}**.`);
+      } else if (devilIntel.abortedKill) {
+        lines.push(`⚠️ **Aksi Kill Batal (${devilIntel.abortedKill.reason}):** Kuota kill siklus ini masih utuh.`);
       }
 
-      if (goodIntel.analystReport) {
-        logLines.push(`🔍 **Laporan Pengamat:** ${goodIntel.analystReport.summary}`);
+      if (devilIntel.highRiskTaskRoomIds.length > 0) {
+        const names = devilIntel.highRiskTaskRoomIds.map((rid) => nodeMap.get(rid)?.shortLabel ?? rid);
+        lines.push(`📡 **Radar Tugas Tinggi:** ${names.join(', ')}`);
       }
 
-      if (goodIntel.medicSavedTarget) {
-        logLines.push('🛡️ **Perlindungan Berhasil!** Target yang kamu jaga lolos dari eliminasi malam tadi.');
-      }
-    } else if (evilIntel) {
-      const routeNodes = evilIntel.path.waypoints
-        .map((w) => `${nodeMap.get(w.roomId)?.shortLabel ?? w.roomId} (t${w.tick})`)
-        .join(' → ');
-      logLines.push(`🩸 **Rute Aslimu:** ${routeNodes}`);
-
-      if (evilIntel.killSummary) {
-        const roomName = nodeMap.get(evilIntel.killSummary.roomId)?.name ?? evilIntel.killSummary.roomId;
-        logLines.push(
-          evilIntel.killSummary.blocked
-            ? `🛡️ **Cegat Tertangkis:** Serangan ke **${evilIntel.killSummary.targetName}** di **${roomName}** (t${evilIntel.killSummary.tick}) ditahan Pengawal!`
-            : `🗡️ **Eliminasi Sukses:** **${evilIntel.killSummary.targetName}** di **${roomName}** (t${evilIntel.killSummary.tick}).`
-        );
-      }
-
-      const explicitW = evilIntel.witnessAlerts.filter((w) => w.clueType === 'explicit');
-      const implicitW = evilIntel.witnessAlerts.filter((w) => w.clueType === 'implicit');
-
-      if (evilIntel.witnessAlerts.length === 0) {
-        logLines.push('🟢 **Saksi Hidup:** 0 saksi! Tidak ada kubu baik yang melihat atau mendengarmu.');
+      const expW = devilIntel.witnessAlerts.filter((w) => w.clueTier === 'explicit');
+      const impW = devilIntel.witnessAlerts.filter((w) => w.clueTier !== 'explicit');
+      if (devilIntel.witnessAlerts.length === 0) {
+        lines.push('🟢 **Saksi:** 0 saksi langkah ini.');
       } else {
-        if (explicitW.length > 0) {
-          logLines.push('🔴 **Saksi Langsung (Identitasmu Terlihat!):**');
-          for (const w of explicitW) {
-            const loc =
-              w.kind === 'same_node' && w.nodeId
-                ? nodeMap.get(w.nodeId)?.name ?? w.nodeId
-                : w.edge
-                  ? `koridor ${nodeMap.get(w.edge[0])?.shortLabel ?? w.edge[0]} ↔ ${nodeMap.get(w.edge[1])?.shortLabel ?? w.edge[1]}`
-                  : 'koridor';
-            logLines.push(`• **${w.witnessDisplayName}** melihatmu di **${loc}** pada **t${w.tick}**`);
-          }
+        if (expW.length > 0) {
+          lines.push(`🔴 **Saksi Eksplisit (Identitas Terlihat):** ${expW.map((w) => `**${w.witnessDisplayName}** (t${w.tick})`).join(', ')}`);
         }
-        if (implicitW.length > 0) {
-          logLines.push('🟡 **Hanya Terdengar / Siluet (Identitasmu Aman):**');
-          for (const w of implicitW) {
-            const loc = w.nodeId ? nodeMap.get(w.nodeId)?.name ?? w.nodeId : 'koridor';
-            logLines.push(`• **${w.witnessDisplayName}** hanya mendengar/melihat siluet di **${loc}** (t${w.tick})`);
-          }
+        if (impW.length > 0) {
+          lines.push(`🟡 **Saksi Implisit (Identitas Aman):** ${impW.map((w) => `${w.witnessDisplayName} [${w.clueTier === 'implicit_count' ? 'pintu' : 'dinding'}]`).join(', ')}`);
         }
       }
 
-      const emptyNames = evilIntel.safeAlibiZones.emptyNodeIds
-        .slice(0, 8)
-        .map((nid) => nodeMap.get(nid)?.shortLabel ?? nid);
-      logLines.push(
-        emptyNames.length > 0
-          ? `🟢 **Zona Alibi Aman (0 Pengunjung):** ${emptyNames.join(', ')}${evilIntel.safeAlibiZones.emptyNodeIds.length > 8 ? ` (+${evilIntel.safeAlibiZones.emptyNodeIds.length - 8} lainnya di peta)` : ''}`
-          : '🟡 **Zona Alibi Aman:** Semua ruangan sempat dikunjungi semalam.'
-      );
+      if (devilIntel.gimmickOutcome) {
+        lines.push(`✨ **${devilIntel.gimmickOutcome.gimmickName}:** ${devilIntel.gimmickOutcome.summary}`);
+      }
+      if (devilIntel.tkpRevisit) {
+        lines.push(`🧪 **Manipulasi TKP:** ${devilIntel.tkpRevisit.summary}`);
+      }
     }
 
     const embed = new EmbedBuilder()
       .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x5c4b3b)
-      .setTitle(`🗺️ Peta & Catatan Investigasi — Ronde ${sim.round}`)
-      .setDescription(logLines.join('\n'))
+      .setTitle(`🗺️ Peta & Catatan — Siklus ${sim.cycle} · Langkah ${sim.step}`)
+      .setDescription(lines.join('\n'))
       .setImage(`attachment://lockstep-personal.${ext}`);
 
-    await interaction.reply({
-      embeds: [embed],
-      files,
-      flags: MessageFlags.Ephemeral
-    });
+    await interaction.reply({ embeds: [embed], files, flags: MessageFlags.Ephemeral });
     return;
   }
 
-  // Ephemeral Voting Panel
+  // Voting Panel (anonymous tally)
   if (id === CUSTOM_IDS.VOTE_PANEL) {
     if (session.state.phase !== 'DISCUSSION_VOTE') {
-      await interaction.reply({
-        content: 'Voting belum dibuka.',
-        flags: MessageFlags.Ephemeral
-      });
+      await interaction.reply({ content: 'Voting belum dibuka.', flags: MessageFlags.Ephemeral });
       return;
     }
     const voter = session.state.players[interaction.user.id];
     if (!voter || !voter.alive || voter.spectator) {
-      await interaction.reply({
-        content: 'Hanya pemain yang masih hidup yang boleh ikut voting.',
-        flags: MessageFlags.Ephemeral
-      });
+      await interaction.reply({ content: 'Hanya pemain hidup yang boleh ikut voting.', flags: MessageFlags.Ephemeral });
       return;
     }
-
     const alive = getAlivePlayers(session.state);
-    const currentChoice = session.state.votes[voter.id];
     const select = new StringSelectMenuBuilder()
       .setCustomId(CUSTOM_IDS.VOTE_SELECT)
-      .setPlaceholder('Pilih siapa yang mau dieksekusi (atau Skip)')
+      .setPlaceholder('Pilih target voting anonim (atau Skip)')
       .addOptions([
-        {
-          label: 'Lewati Voting (Skip)',
-          description: 'Tidak mengeksekusi siapa pun hari ini',
-          value: 'SKIP',
-          default: currentChoice === 'SKIP'
-        },
+        { label: 'Lewati Voting (Skip)', value: 'SKIP', default: session.state.votes[voter.id] === 'SKIP' },
         ...alive.map((p) => ({
           label: p.displayName,
-          description: 'Vote untuk eksekusi pemain ini',
           value: p.id,
-          default: currentChoice === p.id
+          default: session.state.votes[voter.id] === p.id
         }))
       ]);
-
-    const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select);
     await interaction.reply({
-      content: '🗳️ Pilih target voting kamu di bawah (suara mayoritas langsung mengunci hasil):',
-      components: [row],
+      content: '🗳️ Pilihanmu bersifat **anonim** (hanya jumlah suara yang ditampilkan di putusan):',
+      components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select)],
       flags: MessageFlags.Ephemeral
     });
   }
@@ -581,68 +544,64 @@ export async function handleSelectMenuInteraction(
   const value = interaction.values[0];
   if (!session || !value) return;
 
+  // CRITICAL: Public Dashboard dropdown! Always deferReply ephemeral (NEVER update the shared Dashboard!)
+  if (id === CUSTOM_IDS.ROAMING_DEST_SELECT) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const ok = await controller.submitRoamingChoice(guild, interaction.user.id, value);
+    if (!ok) {
+      await interaction.editReply('⚠️ Langkah ini sudah berakhir atau kamu tidak berstatus pemain hidup.');
+      return;
+    }
+    const nodeMap = getNodeMap(controller.map);
+    const destLabel = value === 'STAY' ? 'Diam di Tempat' : (nodeMap.get(value)?.name ?? value);
+    await interaction.editReply(
+      `✅ Pilihan **Langkah ${session.state.step}** tercatat (rahasia): **${destLabel}**.`
+    );
+    return;
+  }
+
   if (id === CUSTOM_IDS.VOTE_SELECT) {
-    // Acknowledge immediately so majority lock-in + thread/mute transition never hits Discord 3s timeout.
     await interaction.deferUpdate();
     const res = await controller.registerDayVote(guild, interaction.user.id, value);
     if (!res.ok) {
-      await interaction.editReply({
-        content: '⚠️ Voting sudah ditutup atau target tidak valid.',
-        components: []
-      });
+      await interaction.editReply({ content: '⚠️ Voting sudah ditutup.', components: [] });
       return;
     }
-    const targetLabel =
-      value === 'SKIP'
-        ? 'Lewati Voting (Skip)'
-        : (session.state.players[value]?.displayName ?? value);
+    const label = value === 'SKIP' ? 'Skip' : (session.state.players[value]?.displayName ?? value);
     await interaction.editReply({
       content: res.majorityReached
-        ? `🗳️ Suaramu untuk **${targetLabel}** tercatat — **mayoritas tercapai**, hasil langsung diproses!`
-        : `🗳️ Suaramu untuk **${targetLabel}** tercatat. Kamu masih bisa ganti pilihan sebelum waktu habis.`,
+        ? `🗳️ Suaramu (**${label}**) tercatat — **mayoritas tercapai**, putusan langsung diumumkan!`
+        : `🗳️ Suara anonimmu (**${label}**) tercatat.`,
       components: []
     });
     return;
   }
 
-  // Reject stale Night Action menu selections if phase already moved on
+  // Ephemeral Special Action select menus
   if (
     session.transitioning ||
-    (session.state.phase !== 'NIGHT_PREP' && session.state.phase !== 'NIGHT_ACTION')
+    (session.state.phase !== 'ROAMING_STEP' && session.state.phase !== 'BRIEFING_MEETING')
   ) {
-    await interaction.update({
-      content: '⚠️ Fase malam sudah selesai.',
-      embeds: [],
-      components: []
-    });
+    await interaction.update({ content: '⚠️ Fase sudah berganti.', embeds: [], components: [] });
     return;
   }
 
-  // Night Action draft selections
   const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
   if (!draft) {
-    await interaction.update({
-      content: '⚠️ Fase malam sudah selesai.',
-      embeds: [],
-      components: []
-    });
+    await interaction.update({ content: '⚠️ Tidak dapat mengubah aksi.', embeds: [], components: [] });
     return;
   }
 
-  if (id === CUSTOM_IDS.NIGHT_STANDBY) {
-    draft.standbyRoomId = value;
-  } else if (id === CUSTOM_IDS.NIGHT_KILL) {
-    draft.killTargetId = value;
-  } else if (id === CUSTOM_IDS.NIGHT_PROTECT) {
-    draft.protectTargetId = value;
-  } else if (id === CUSTOM_IDS.NIGHT_INSPECT_ROOM) {
-    draft.inspectMode = 'room';
-    draft.inspectTargetId = value;
-  } else if (id === CUSTOM_IDS.NIGHT_INSPECT_PLAYER) {
-    draft.inspectMode = 'player';
-    draft.inspectTargetId = value;
+  if (id === CUSTOM_IDS.DEVIL_MODE_SELECT) {
+    draft.devilMode = value as DevilActionMode;
+  } else if (id === CUSTOM_IDS.DEVIL_TARGET_SELECT) {
+    draft.devilTargetId = value;
+  } else if (id === CUSTOM_IDS.GIMMICK_PLAYER_SELECT) {
+    draft.gimmickTargetPlayerId = value;
+  } else if (id === CUSTOM_IDS.GIMMICK_ROOM_SELECT) {
+    draft.gimmickTargetRoomId = value;
   }
 
-  const panel = buildNightActionPanel(controller, session, interaction.user.id, draft);
+  const panel = buildSpecialActionPanel(controller, session, interaction.user.id, draft);
   await interaction.update(panel);
 }

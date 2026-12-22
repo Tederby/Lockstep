@@ -3,13 +3,15 @@ import type { GameConfig } from '../engine/types.js';
 export const DEFAULT_GAME_CONFIG: GameConfig = {
   themeId: 'lockstep_manor',
   evilCount: 1,
-  night1NoKill: true,
-  nightDurationSeconds: 60,
+  roamingStepsPerCycle: 3,
+  roamingStepDurationSeconds: 25,
+  roamingStepPauseSeconds: 4,
+  briefingDurationSeconds: 300,
   dayReportDurationSeconds: 10,
   discussionVoteDurationSeconds: 180,
+  voteResultDurationSeconds: 10,
   selectiveTaskRatio: 0.5,
-  includeAnalyst: true,
-  includeMedic: true,
+  highRiskTaskCount: 2,
   minPlayers: 4,
   maxPlayers: 10
 };

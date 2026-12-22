@@ -1,54 +1,91 @@
 import type {
+  CycleReport,
   Faction,
   GameConfig,
   GameResult,
   GameState,
   MapDefinition,
-  NightIntent,
-  NightSimulationResult,
+  MissingPlayerNotice,
   PlayerState,
   RoleId,
+  StepIntent,
+  StepSimulationResult,
   VoteResolution
 } from './types.js';
 import { createSeededRng } from './rng.js';
-import { assignSelectiveTasks, type TaskTemplate } from './tasks.js';
-import { simulateNight } from './simulation.js';
+import { assignCycleTasks, evaluateAbandonedCycleTasks, type TaskTemplate } from './tasks.js';
+import { simulateRoamingStep } from './simulation.js';
 
 export interface StartGameOptions {
-  taskTemplates?: readonly TaskTemplate[];
+  normalTaskTemplates?: readonly TaskTemplate[];
+  highRiskTaskTemplates?: readonly TaskTemplate[];
   seed?: number;
 }
 
-export interface ResolveNightOptions {
+export interface StepResolveOptions {
   unknownSilhouetteLabel?: string;
-  formatAdjacentFound?: (roomNames: string[]) => string;
-  formatAdjacentQuiet?: string;
   nowIso?: string;
 }
 
 export function createInitialGameState(
   config: GameConfig,
-  map: MapDefinition,
+  _map: MapDefinition,
   initialSeed?: number
 ): GameState {
   const seed = initialSeed ?? config.seed ?? 0x51a7c3e9;
   return {
     phase: 'LOBBY',
-    round: 0,
+    cycle: 0,
+    step: 0,
     config: { ...config },
+    hostId: null,
+    hostTransferVotes: {},
+    readyToRoamIds: [],
     players: {},
     playerOrder: [],
+    corpses: [],
+    cycleKillUsed: false,
+    devilStalkBlockedNextStep: false,
+    incineratorUsedThisCycle: false,
+    devilStepHistory: [],
+    previousStepTraffic: {},
+    previousStepSoloRooms: [],
     activeBlackoutNodeIds: [],
-    currentNightTasks: {},
-    nightIntents: {},
-    lastNightResult: null,
+    cycleTasks: {},
+    stepIntents: {},
+    lastStepResult: null,
+    lastCycleReport: null,
     votes: {},
+    lastVoteByVoter: {},
     lastVoteResolution: null,
     tasksCompletedTotal: 0,
-    taskGoalTotal: 0,
     result: null,
     seedState: seed >>> 0
   };
+}
+
+export function getActivePlayers(state: GameState): PlayerState[] {
+  return state.playerOrder
+    .map((id) => state.players[id]!)
+    .filter((p) => !p.spectator);
+}
+
+export function getAlivePlayers(state: GameState): PlayerState[] {
+  return state.playerOrder
+    .map((id) => state.players[id]!)
+    .filter((p) => p.alive && !p.spectator);
+}
+
+function resolveValidHostId(
+  playerOrder: readonly string[],
+  players: Record<string, PlayerState>,
+  preferredHostId: string | null
+): string | null {
+  if (preferredHostId && players[preferredHostId] && !players[preferredHostId]!.spectator) {
+    return preferredHostId;
+  }
+  const nextActive = playerOrder.find((id) => players[id] && !players[id]!.spectator);
+  return nextActive ?? null;
 }
 
 export function updateLobbyConfig(state: GameState, patch: Partial<GameConfig>): GameState {
@@ -77,10 +114,7 @@ export function registerPlayer(
       ...state,
       players: {
         ...state.players,
-        [playerId]: {
-          ...existing,
-          displayName
-        }
+        [playerId]: { ...existing, displayName }
       }
     };
   }
@@ -94,34 +128,44 @@ export function registerPlayer(
     role: null,
     faction: null,
     currentRoom: hubNodeId,
-    lastProtectedTargetId: null,
-    deathRound: null,
+    deathCycle: null,
+    deathStep: null,
     deathCause: null
   };
 
+  const nextPlayers = { ...state.players, [playerId]: newPlayer };
+  const nextOrder = [...state.playerOrder, playerId];
+  const nextHostId = resolveValidHostId(nextOrder, nextPlayers, state.hostId);
+
   return {
     ...state,
-    players: {
-      ...state.players,
-      [playerId]: newPlayer
-    },
-    playerOrder: [...state.playerOrder, playerId]
+    players: nextPlayers,
+    playerOrder: nextOrder,
+    hostId: nextHostId
   };
 }
 
 export function unregisterPlayerInLobby(state: GameState, playerId: string): GameState {
-  if (state.phase !== 'LOBBY') {
-    return state;
-  }
-  if (!state.players[playerId]) {
+  if (state.phase !== 'LOBBY' || !state.players[playerId]) {
     return state;
   }
   const nextPlayers = { ...state.players };
   delete nextPlayers[playerId];
+  const nextOrder = state.playerOrder.filter((id) => id !== playerId);
+  const nextVotes = { ...state.hostTransferVotes };
+  delete nextVotes[playerId];
+  const nextHostId = resolveValidHostId(
+    nextOrder,
+    nextPlayers,
+    state.hostId === playerId ? null : state.hostId
+  );
+
   return {
     ...state,
     players: nextPlayers,
-    playerOrder: state.playerOrder.filter((id) => id !== playerId)
+    playerOrder: nextOrder,
+    hostId: nextHostId,
+    hostTransferVotes: nextHostId !== state.hostId ? {} : nextVotes
   };
 }
 
@@ -134,29 +178,86 @@ export function toggleSpectatorInLobby(state: GameState, playerId: string): Game
     throw new Error(`Player not found: ${playerId}`);
   }
   const nextSpectator = !existing.spectator;
+  const nextPlayers: Record<string, PlayerState> = {
+    ...state.players,
+    [playerId]: {
+      ...existing,
+      spectator: nextSpectator,
+      alive: !nextSpectator
+    }
+  };
+  const nextHostId = resolveValidHostId(
+    state.playerOrder,
+    nextPlayers,
+    nextSpectator && state.hostId === playerId ? null : state.hostId
+  );
+
   return {
     ...state,
-    players: {
-      ...state.players,
-      [playerId]: {
-        ...existing,
-        spectator: nextSpectator,
-        alive: !nextSpectator
-      }
-    }
+    players: nextPlayers,
+    hostId: nextHostId,
+    hostTransferVotes: nextHostId !== state.hostId ? {} : state.hostTransferVotes
   };
 }
 
-export function getActivePlayers(state: GameState): PlayerState[] {
-  return state.playerOrder
-    .map((id) => state.players[id]!)
-    .filter((p) => !p.spectator);
-}
+/**
+ * Allows active lobby players to vote to transfer Host if the current Host is AFK.
+ * A strict majority (`> floor(active / 2)`) transfers host immediately.
+ */
+export function voteTransferHost(
+  state: GameState,
+  voterId: string,
+  candidateId?: string
+): { state: GameState; transferred: boolean; newHostId: string | null; votes: number; required: number } {
+  if (state.phase !== 'LOBBY') {
+    return { state, transferred: false, newHostId: state.hostId, votes: 0, required: 0 };
+  }
+  const active = getActivePlayers(state);
+  const voter = state.players[voterId];
+  if (!voter || voter.spectator || active.length < 2) {
+    return { state, transferred: false, newHostId: state.hostId, votes: 0, required: 0 };
+  }
 
-export function getAlivePlayers(state: GameState): PlayerState[] {
-  return state.playerOrder
-    .map((id) => state.players[id]!)
-    .filter((p) => p.alive && !p.spectator);
+  const eligibleCandidates = active.filter((p) => p.id !== state.hostId);
+  const chosenCandidate =
+    candidateId && eligibleCandidates.some((p) => p.id === candidateId)
+      ? candidateId
+      : eligibleCandidates[0]?.id;
+  if (!chosenCandidate) {
+    return { state, transferred: false, newHostId: state.hostId, votes: 0, required: 0 };
+  }
+
+  const nextVotes = {
+    ...state.hostTransferVotes,
+    [voterId]: chosenCandidate
+  };
+  const required = Math.floor(active.length / 2) + 1;
+  const voteCountForCandidate = Object.values(nextVotes).filter((v) => v === chosenCandidate).length;
+
+  if (voteCountForCandidate >= required) {
+    return {
+      state: {
+        ...state,
+        hostId: chosenCandidate,
+        hostTransferVotes: {}
+      },
+      transferred: true,
+      newHostId: chosenCandidate,
+      votes: voteCountForCandidate,
+      required
+    };
+  }
+
+  return {
+    state: {
+      ...state,
+      hostTransferVotes: nextVotes
+    },
+    transferred: false,
+    newHostId: state.hostId,
+    votes: voteCountForCandidate,
+    required
+  };
 }
 
 export function checkWinCondition(state: GameState, nowIso = new Date().toISOString()): GameResult | null {
@@ -175,26 +276,24 @@ export function checkWinCondition(state: GameState, nowIso = new Date().toISOStr
     reason = 'evil_parity_reached';
   }
 
-  if (!winnerFaction || !reason) {
-    return null;
-  }
+  if (!winnerFaction || !reason) return null;
 
   return {
     winnerFaction,
     reason,
-    roundsPlayed: state.round,
+    cyclesPlayed: state.cycle,
     players: active.map((p) => ({
       id: p.id,
       displayName: p.displayName,
       role: p.role ?? 'civilian',
       faction: p.faction ?? 'GOOD',
       alive: p.alive,
-      deathRound: p.deathRound,
+      deathCycle: p.deathCycle,
+      deathStep: p.deathStep,
       deathCause: p.deathCause
     })),
     taskProgress: {
-      completedTotal: state.tasksCompletedTotal,
-      targetTotal: state.taskGoalTotal
+      completedTotal: state.tasksCompletedTotal
     },
     endedAtIso: nowIso
   };
@@ -208,16 +307,15 @@ export function startGame(
   if (state.phase !== 'LOBBY') {
     throw new Error(`Cannot start game from phase ${state.phase}`);
   }
-
   const active = getActivePlayers(state);
   if (active.length < state.config.minPlayers) {
     throw new Error(
-      `Need at least ${state.config.minPlayers} active players to start, currently have ${active.length}`
+      `Minimal ${state.config.minPlayers} pemain aktif untuk mulai (saat ini ${active.length}).`
     );
   }
   if (active.length > state.config.maxPlayers) {
     throw new Error(
-      `Maximum ${state.config.maxPlayers} active players allowed, currently have ${active.length}`
+      `Maksimal ${state.config.maxPlayers} pemain aktif (saat ini ${active.length}).`
     );
   }
 
@@ -225,231 +323,389 @@ export function startGame(
   const evilCount = Math.max(1, Math.min(state.config.evilCount, maxAllowedEvil));
   const goodCount = active.length - evilCount;
 
-  const rolesDeck: RoleId[] = [];
-  for (let i = 0; i < evilCount; i++) {
-    rolesDeck.push('killer');
-  }
-  let remainingGood = goodCount;
-  if (state.config.includeAnalyst && remainingGood > 0) {
-    rolesDeck.push('analyst');
-    remainingGood -= 1;
-  }
-  if (state.config.includeMedic && remainingGood > 0) {
-    rolesDeck.push('medic');
-    remainingGood -= 1;
-  }
-  while (remainingGood > 0) {
-    rolesDeck.push('civilian');
-    remainingGood -= 1;
-  }
+  const deck: RoleId[] = [];
+  for (let i = 0; i < evilCount; i++) deck.push('devil');
+  for (let i = 0; i < goodCount; i++) deck.push('civilian');
 
   const rng = createSeededRng(options.seed ?? state.seedState);
-  const shuffledRoles = rng.shuffle(rolesDeck);
+  const shuffled = rng.shuffle(deck);
 
   const nextPlayers: Record<string, PlayerState> = { ...state.players };
-  active.forEach((player, idx) => {
-    const role = shuffledRoles[idx]!;
-    const faction: Faction = role === 'killer' ? 'EVIL' : 'GOOD';
-    nextPlayers[player.id] = {
-      ...player,
+  active.forEach((p, idx) => {
+    const role = shuffled[idx]!;
+    const faction: Faction = role === 'devil' ? 'EVIL' : 'GOOD';
+    nextPlayers[p.id] = {
+      ...p,
       alive: true,
       role,
       faction,
       currentRoom: map.hubNodeId,
-      lastProtectedTargetId: null,
-      deathRound: null,
+      deathCycle: null,
+      deathStep: null,
       deathCause: null
     };
   });
 
-  const activeAfterAssign = state.playerOrder
+  const assignedRoster = state.playerOrder
     .map((id) => nextPlayers[id]!)
     .filter((p) => !p.spectator);
 
-  const currentNightTasks = assignSelectiveTasks(
-    activeAfterAssign,
+  const cycleTasks = assignCycleTasks(
+    assignedRoster,
     map,
-    state.config.selectiveTaskRatio,
+    state.config,
     rng,
-    options.taskTemplates
+    options.normalTaskTemplates,
+    options.highRiskTaskTemplates
   );
-
-  const taskGoalTotal = Math.max(2, goodCount * 2);
 
   return {
     ...state,
-    phase: 'NIGHT_PREP',
-    round: 1,
+    phase: 'BRIEFING_MEETING',
+    cycle: 1,
+    step: 0,
+    hostTransferVotes: {},
+    readyToRoamIds: [],
     players: nextPlayers,
+    corpses: [],
+    cycleKillUsed: false,
+    devilStalkBlockedNextStep: false,
+    incineratorUsedThisCycle: false,
+    devilStepHistory: [],
+    previousStepTraffic: {},
+    previousStepSoloRooms: [],
     activeBlackoutNodeIds: [],
-    currentNightTasks,
-    nightIntents: {},
-    lastNightResult: null,
+    cycleTasks,
+    stepIntents: {},
+    lastStepResult: null,
+    lastCycleReport: null,
     votes: {},
+    lastVoteByVoter: {},
     lastVoteResolution: null,
     tasksCompletedTotal: 0,
-    taskGoalTotal,
     result: null,
     seedState: rng.getState()
   };
 }
 
-export function submitNightIntent(
+export function toggleReadyToRoam(state: GameState, playerId: string): GameState {
+  if (state.phase !== 'BRIEFING_MEETING') return state;
+  const p = state.players[playerId];
+  if (!p || !p.alive || p.spectator) return state;
+
+  const set = new Set(state.readyToRoamIds);
+  if (set.has(playerId)) set.delete(playerId);
+  else set.add(playerId);
+
+  return {
+    ...state,
+    readyToRoamIds: [...set]
+  };
+}
+
+export function haveAllAliveReadyToRoam(state: GameState): boolean {
+  const alive = getAlivePlayers(state);
+  return alive.length > 0 && alive.every((p) => state.readyToRoamIds.includes(p.id));
+}
+
+export function startRoamingFromBriefing(state: GameState): GameState {
+  if (state.phase !== 'BRIEFING_MEETING') {
+    throw new Error(`Cannot start roaming from phase ${state.phase}`);
+  }
+  return {
+    ...state,
+    phase: 'ROAMING_STEP',
+    step: 1,
+    readyToRoamIds: [],
+    stepIntents: {}
+  };
+}
+
+export function submitStepIntent(
   state: GameState,
-  intent: NightIntent,
+  intent: StepIntent,
   map: MapDefinition
 ): GameState {
-  if (state.phase !== 'NIGHT_PREP' && state.phase !== 'NIGHT_ACTION') {
-    throw new Error(`Cannot submit night intent during phase ${state.phase}`);
+  if (state.phase !== 'ROAMING_STEP') {
+    throw new Error(`Cannot submit step intent during phase ${state.phase}`);
   }
   const player = state.players[intent.playerId];
   if (!player || !player.alive || player.spectator) {
     throw new Error(`Player ${intent.playerId} is not an active alive player`);
   }
-  if (!map.nodes.some((n) => n.id === intent.standbyRoomId)) {
-    throw new Error(`Invalid standbyRoomId: ${intent.standbyRoomId}`);
+  if (intent.destinationRoomId !== 'STAY' && !map.nodes.some((n) => n.id === intent.destinationRoomId)) {
+    throw new Error(`Invalid destinationRoomId: ${intent.destinationRoomId}`);
   }
 
-  const sanitized: NightIntent = {
+  const sanitized: StepIntent = {
     playerId: intent.playerId,
-    standbyRoomId: intent.standbyRoomId,
-    performTask: Boolean(intent.performTask && state.currentNightTasks[intent.playerId])
+    destinationRoomId: intent.destinationRoomId,
+    gimmickTargetPlayerId: intent.gimmickTargetPlayerId,
+    gimmickTargetRoomId: intent.gimmickTargetRoomId
   };
 
-  if (player.role === 'killer' && intent.killTargetId) {
-    const canKill = !(state.round === 1 && state.config.night1NoKill);
-    const target = state.players[intent.killTargetId];
-    if (canKill && target && target.alive && !target.spectator && target.faction !== 'EVIL') {
-      sanitized.killTargetId = intent.killTargetId;
-    }
-  }
-
-  if (player.role === 'medic' && intent.protectTargetId) {
-    const target = state.players[intent.protectTargetId];
-    if (
-      target &&
-      target.alive &&
-      !target.spectator &&
-      player.lastProtectedTargetId !== intent.protectTargetId
-    ) {
-      sanitized.protectTargetId = intent.protectTargetId;
-    }
-  }
-
-  if (player.role === 'analyst' && intent.inspectMode && intent.inspectTargetId) {
-    if (intent.inspectMode === 'room' && map.nodes.some((n) => n.id === intent.inspectTargetId)) {
-      sanitized.inspectMode = 'room';
-      sanitized.inspectTargetId = intent.inspectTargetId;
-    } else if (
-      intent.inspectMode === 'player' &&
-      state.players[intent.inspectTargetId]?.alive &&
-      !state.players[intent.inspectTargetId]?.spectator &&
-      intent.inspectTargetId !== player.id
-    ) {
-      sanitized.inspectMode = 'player';
-      sanitized.inspectTargetId = intent.inspectTargetId;
+  if (player.faction === 'EVIL') {
+    sanitized.devilMode = intent.devilMode ?? 'none';
+    sanitized.ignoreCorpse = Boolean(intent.ignoreCorpse);
+    if (sanitized.devilMode === 'stalk' && intent.devilTargetId) {
+      const target = state.players[intent.devilTargetId];
+      if (target && target.alive && !target.spectator && target.faction === 'GOOD') {
+        sanitized.devilTargetId = intent.devilTargetId;
+      } else {
+        sanitized.devilMode = 'none';
+      }
     }
   }
 
   return {
     ...state,
-    nightIntents: {
-      ...state.nightIntents,
+    stepIntents: {
+      ...state.stepIntents,
       [intent.playerId]: sanitized
     }
   };
 }
 
-export function haveAllAliveSubmittedNightIntents(state: GameState): boolean {
+export function haveAllAliveSubmittedStepIntents(state: GameState): boolean {
   const alive = getAlivePlayers(state);
-  return alive.length > 0 && alive.every((p) => state.nightIntents[p.id] !== undefined);
+  return alive.length > 0 && alive.every((p) => state.stepIntents[p.id] !== undefined);
 }
 
-export function resolveNightPhase(
+export function resolveCurrentRoamingStep(
   state: GameState,
   map: MapDefinition,
-  options: ResolveNightOptions = {}
-): { state: GameState; simulation: NightSimulationResult } {
-  if (state.phase !== 'NIGHT_PREP' && state.phase !== 'NIGHT_ACTION') {
-    throw new Error(`Cannot resolve night from phase ${state.phase}`);
+  options: StepResolveOptions = {}
+): { state: GameState; stepResult: StepSimulationResult } {
+  if (state.phase !== 'ROAMING_STEP') {
+    throw new Error(`Cannot resolve roaming step during phase ${state.phase}`);
   }
 
   const rng = createSeededRng(state.seedState);
-  const simulation = simulateNight({
-    round: state.round,
+  const stepResult = simulateRoamingStep({
+    cycle: state.cycle,
+    step: state.step,
+    isForcedReturn: false,
     map,
     players: state.players,
     playerOrder: state.playerOrder,
-    intents: state.nightIntents,
-    taskAssignments: state.currentNightTasks,
+    intents: state.stepIntents,
+    cycleTasks: state.cycleTasks,
+    corpses: state.corpses,
+    cycleKillUsed: state.cycleKillUsed,
+    devilStalkBlockedNextStep: state.devilStalkBlockedNextStep,
+    incineratorUsedThisCycle: state.incineratorUsedThisCycle,
+    devilStepHistory: state.devilStepHistory,
+    lastVoteByVoter: state.lastVoteByVoter,
+    previousStepTraffic: state.previousStepTraffic,
+    previousStepSoloRooms: state.previousStepSoloRooms,
     activeBlackoutNodeIds: state.activeBlackoutNodeIds,
-    night1NoKill: state.config.night1NoKill,
-    tasksCompletedBeforeNight: state.tasksCompletedTotal,
-    taskGoalTotal: state.taskGoalTotal,
     rng,
-    unknownSilhouetteLabel: options.unknownSilhouetteLabel,
-    formatAdjacentFound: options.formatAdjacentFound,
-    formatAdjacentQuiet: options.formatAdjacentQuiet
+    unknownSilhouetteLabel: options.unknownSilhouetteLabel
   });
 
   const nextPlayers: Record<string, PlayerState> = { ...state.players };
-  const deathByVictim = new Map(simulation.deaths.map((d) => [d.victimId, d]));
+  const killByVictim = new Map(stepResult.kills.map((k) => [k.victimId, k]));
 
-  for (const playerId of state.playerOrder) {
-    const player = nextPlayers[playerId]!;
-    if (!player.alive || player.spectator) continue;
-
-    const path = simulation.pathsByPlayer[playerId];
-    const death = deathByVictim.get(playerId);
-    const intent = state.nightIntents[playerId];
-
-    let nextLastProtected = player.lastProtectedTargetId;
-    if (player.role === 'medic') {
-      nextLastProtected = intent?.protectTargetId ?? null;
-    }
-
-    if (death) {
-      nextPlayers[playerId] = {
-        ...player,
+  for (const pid of state.playerOrder) {
+    const p = nextPlayers[pid]!;
+    if (!p.alive || p.spectator) continue;
+    const kill = killByVictim.get(pid);
+    const path = stepResult.pathsByPlayer[pid];
+    if (kill) {
+      nextPlayers[pid] = {
+        ...p,
         alive: false,
-        currentRoom: death.roomId,
-        deathRound: state.round,
-        deathCause: 'night_kill',
-        lastProtectedTargetId: nextLastProtected
+        currentRoom: kill.roomId,
+        deathCycle: state.cycle,
+        deathStep: state.step,
+        deathCause: 'devil_kill'
       };
     } else if (path) {
-      nextPlayers[playerId] = {
-        ...player,
-        currentRoom: path.standbyRoomId,
-        lastProtectedTargetId: nextLastProtected
+      nextPlayers[pid] = {
+        ...p,
+        currentRoom: path.endRoomId
       };
     }
   }
 
-  const completedThisNight = simulation.taskOutcomes.filter((t) => t.completed).length;
+  const nextDevilHistory = [...state.devilStepHistory];
+  for (const pid of state.playerOrder) {
+    const p = nextPlayers[pid]!;
+    if (p.alive && p.faction === 'EVIL') {
+      nextDevilHistory.push({
+        cycle: state.cycle,
+        step: state.step,
+        roomId: p.currentRoom,
+        devilId: pid
+      });
+    }
+  }
+
+  // Update cycleTasks completion state from stepResult
+  const nextCycleTasks = { ...state.cycleTasks };
+  for (const comp of stepResult.taskCompletions) {
+    const existing = nextCycleTasks[comp.playerId];
+    if (existing) {
+      nextCycleTasks[comp.playerId] = {
+        ...existing,
+        completed: true,
+        completedStep: state.step,
+        rewardClue: comp.rewardClue
+      };
+    }
+  }
+
+  let nextState: GameState = {
+    ...state,
+    phase: 'ROAMING_PAUSE',
+    players: nextPlayers,
+    corpses: stepResult.nextCorpses,
+    cycleKillUsed: state.cycleKillUsed || stepResult.kills.length > 0,
+    devilStalkBlockedNextStep: stepResult.devilStalkBlockedNextStep,
+    incineratorUsedThisCycle: stepResult.incineratorUsed,
+    devilStepHistory: nextDevilHistory,
+    previousStepTraffic: stepResult.trafficByRoom,
+    previousStepSoloRooms: stepResult.soloGoodRoomsEnd,
+    activeBlackoutNodeIds: stepResult.blackoutNodeIdsAfter,
+    cycleTasks: nextCycleTasks,
+    lastStepResult: stepResult,
+    tasksCompletedTotal: state.tasksCompletedTotal + stepResult.taskCompletions.length,
+    seedState: rng.getState()
+  };
+
+  const win = checkWinCondition(nextState, options.nowIso);
+  if (win) {
+    nextState = {
+      ...nextState,
+      phase: 'GAME_OVER',
+      result: win
+    };
+  }
+
+  return { state: nextState, stepResult };
+}
+
+/**
+ * Advances out of `ROAMING_PAUSE`:
+ * - If a corpse was discovered this step OR `step >= roamingStepsPerCycle`, runs forced return
+ *   to `f1_courtroom` (still generating 3-tier clues!) and enters `DAY_REPORT`.
+ * - Otherwise advances directly to `step + 1` in `ROAMING_STEP`.
+ */
+export function advanceFromRoamingPause(
+  state: GameState,
+  map: MapDefinition,
+  options: StepResolveOptions = {}
+): { state: GameState; enteredMeeting: boolean; cycleReport?: CycleReport } {
+  if (state.phase !== 'ROAMING_PAUSE') {
+    throw new Error(`Cannot advance from pause during phase ${state.phase}`);
+  }
+
+  const discoveredThisStep = state.lastStepResult?.corpseDiscoveries ?? [];
+  const shouldReturnToMeeting =
+    discoveredThisStep.length > 0 || state.step >= state.config.roamingStepsPerCycle;
+
+  if (!shouldReturnToMeeting) {
+    return {
+      state: {
+        ...state,
+        phase: 'ROAMING_STEP',
+        step: state.step + 1,
+        stepIntents: {}
+      },
+      enteredMeeting: false
+    };
+  }
+
+  const rng = createSeededRng(state.seedState);
+  const abandoned = evaluateAbandonedCycleTasks({
+    tasks: state.cycleTasks,
+    players: state.players,
+    playerOrder: state.playerOrder,
+    map,
+    rng
+  });
+
+  // All undiscovered corpses produce Opsi A2 Missing Player floor-only notices
+  const missingNotices: MissingPlayerNotice[] = state.corpses
+    .filter((c) => !c.discovered)
+    .map((c) => ({
+      corpseId: c.id,
+      victimId: c.victimId,
+      victimName: c.victimName,
+      lastFloor: c.floor
+    }));
+
+  const forcedReturnResult = simulateRoamingStep({
+    cycle: state.cycle,
+    step: state.step,
+    isForcedReturn: true,
+    map,
+    players: state.players,
+    playerOrder: state.playerOrder,
+    intents: {},
+    cycleTasks: state.cycleTasks,
+    corpses: state.corpses,
+    cycleKillUsed: true,
+    devilStalkBlockedNextStep: false,
+    incineratorUsedThisCycle: state.incineratorUsedThisCycle,
+    devilStepHistory: state.devilStepHistory,
+    lastVoteByVoter: state.lastVoteByVoter,
+    previousStepTraffic: state.previousStepTraffic,
+    previousStepSoloRooms: state.previousStepSoloRooms,
+    activeBlackoutNodeIds: state.activeBlackoutNodeIds,
+    abandonedAnomalies: abandoned.anomalies,
+    missingNotices,
+    rng,
+    unknownSilhouetteLabel: options.unknownSilhouetteLabel
+  });
+
+  // Everyone alive returns to `f1_courtroom`
+  const nextPlayers: Record<string, PlayerState> = { ...state.players };
+  for (const pid of state.playerOrder) {
+    const p = nextPlayers[pid]!;
+    if (p.alive && !p.spectator) {
+      nextPlayers[pid] = { ...p, currentRoom: map.hubNodeId };
+    }
+  }
+
+  const tasksCompletedThisCycle = Object.values(state.cycleTasks).filter((t) => t.completed).length;
+  const mergedBlackout = [
+    ...new Set([...state.activeBlackoutNodeIds, ...abandoned.nextBlackoutNodeIds])
+  ].sort();
+
+  const cycleReport: CycleReport = {
+    cycle: state.cycle,
+    trigger: discoveredThisStep.length > 0 ? 'corpse_discovered' : 'steps_completed',
+    corpseDiscoveries: discoveredThisStep,
+    missingNotices,
+    abandonedAnomalies: abandoned.anomalies,
+    tasksCompletedThisCycle,
+    forcedReturnResult
+  };
 
   let nextState: GameState = {
     ...state,
     phase: 'DAY_REPORT',
     players: nextPlayers,
-    lastNightResult: simulation,
-    activeBlackoutNodeIds: simulation.nextBlackoutNodeIds,
-    tasksCompletedTotal: state.tasksCompletedTotal + completedThisNight,
+    activeBlackoutNodeIds: mergedBlackout,
+    lastStepResult: forcedReturnResult,
+    lastCycleReport: cycleReport,
+    stepIntents: {},
     votes: {},
     lastVoteResolution: null,
     seedState: rng.getState()
   };
 
-  const gameResult = checkWinCondition(nextState, options.nowIso);
-  if (gameResult) {
+  const win = checkWinCondition(nextState, options.nowIso);
+  if (win) {
     nextState = {
       ...nextState,
       phase: 'GAME_OVER',
-      result: gameResult
+      result: win
     };
   }
 
-  return { state: nextState, simulation };
+  return { state: nextState, enteredMeeting: true, cycleReport };
 }
 
 export function enterDiscussionVote(state: GameState): GameState {
@@ -476,7 +732,6 @@ export function castVote(
   if (!voter || !voter.alive || voter.spectator) {
     throw new Error(`Voter ${voterId} is not an alive active player`);
   }
-
   if (targetIdOrSkip !== 'SKIP') {
     const target = state.players[targetIdOrSkip];
     if (!target || !target.alive || target.spectator) {
@@ -491,35 +746,31 @@ export function castVote(
 
   const aliveCount = getAlivePlayers(state).length;
   const majorityThreshold = Math.floor(aliveCount / 2) + 1;
-
-  const tally: Record<string, number> = {};
-  for (const choice of Object.values(nextVotes)) {
-    tally[choice] = (tally[choice] ?? 0) + 1;
-  }
-
-  const majorityReached = (tally[targetIdOrSkip] ?? 0) >= majorityThreshold;
+  const countForTarget = Object.values(nextVotes).filter((v) => v === targetIdOrSkip).length;
 
   return {
     state: {
       ...state,
       votes: nextVotes
     },
-    majorityReached
+    majorityReached: countForTarget >= majorityThreshold
   };
 }
 
+/**
+ * Resolves anonymous voting and pauses on `VOTE_RESULT` (never jumps directly to roaming!).
+ * Keeps private `lastVoteByVoter` ONLY for the `f1_courtroom` Kotak Suara gimmick.
+ */
 export function resolveDayVote(
   state: GameState,
-  map: MapDefinition,
-  options: { taskTemplates?: readonly TaskTemplate[]; nowIso?: string } = {}
+  options: { nowIso?: string } = {}
 ): { state: GameState; resolution: VoteResolution } {
   if (state.phase !== 'DISCUSSION_VOTE') {
     throw new Error(`Cannot resolve vote from phase ${state.phase}`);
   }
 
   const alive = getAlivePlayers(state);
-  const aliveCount = alive.length;
-  const majorityThreshold = Math.floor(aliveCount / 2) + 1;
+  const majorityThreshold = Math.floor(alive.length / 2) + 1;
 
   const tally: Record<string, number> = {};
   for (const voter of alive) {
@@ -577,14 +828,17 @@ export function resolveDayVote(
     nextPlayers[resolution.executedPlayerId] = {
       ...executed,
       alive: false,
-      deathRound: state.round,
+      deathCycle: state.cycle,
+      deathStep: null,
       deathCause: 'day_vote'
     };
   }
 
   let nextState: GameState = {
     ...state,
+    phase: 'VOTE_RESULT',
     players: nextPlayers,
+    lastVoteByVoter: { ...state.votes },
     lastVoteResolution: resolution
   };
 
@@ -595,28 +849,55 @@ export function resolveDayVote(
       phase: 'GAME_OVER',
       result: win
     };
-    return { state: nextState, resolution };
   }
 
-  // Transition directly into next Night (NIGHT_ACTION) with fresh Selective Tasks.
-  const rng = createSeededRng(nextState.seedState);
-  const nextTasks = assignSelectiveTasks(
-    getAlivePlayers(nextState),
-    map,
-    nextState.config.selectiveTaskRatio,
-    rng,
-    options.taskTemplates
+  return { state: nextState, resolution };
+}
+
+/**
+ * Transitions from `VOTE_RESULT` into the next Roaming cycle:
+ * - Newly discovered corpses from the meeting that just ended become active TKP revisits.
+ * - Resets Devil cycle kill quota & Insinerator state.
+ * - Assigns fresh Cycle Enabler Tasks.
+ */
+export function advanceFromVoteResult(
+  state: GameState,
+  map: MapDefinition,
+  options: {
+    normalTaskTemplates?: readonly TaskTemplate[];
+    highRiskTaskTemplates?: readonly TaskTemplate[];
+  } = {}
+): GameState {
+  if (state.phase !== 'VOTE_RESULT') {
+    throw new Error(`Cannot advance from vote result during phase ${state.phase}`);
+  }
+
+  const rng = createSeededRng(state.seedState);
+  const nextCorpses = state.corpses.map((c) =>
+    c.discovered ? { ...c, tkpRevisitActive: true } : c
   );
 
-  nextState = {
-    ...nextState,
-    phase: 'NIGHT_ACTION',
-    round: nextState.round + 1,
-    currentNightTasks: nextTasks,
-    nightIntents: {},
+  const nextTasks = assignCycleTasks(
+    getAlivePlayers(state),
+    map,
+    state.config,
+    rng,
+    options.normalTaskTemplates,
+    options.highRiskTaskTemplates
+  );
+
+  return {
+    ...state,
+    phase: 'ROAMING_STEP',
+    cycle: state.cycle + 1,
+    step: 1,
+    corpses: nextCorpses,
+    cycleKillUsed: false,
+    devilStalkBlockedNextStep: false,
+    incineratorUsedThisCycle: false,
+    cycleTasks: nextTasks,
+    stepIntents: {},
     votes: {},
     seedState: rng.getState()
   };
-
-  return { state: nextState, resolution };
 }

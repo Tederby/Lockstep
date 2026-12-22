@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { loadDefaultMap } from '../../src/config/mapLoader.js';
 import { createSeededRng } from '../../src/engine/rng.js';
-import { simulateNight } from '../../src/engine/simulation.js';
-import { MAX_RECOMMENDED_BUFFER_BYTES, RoundRenderCache } from '../../src/renderer/cache.js';
-import type { NightIntent, PlayerState } from '../../src/engine/types.js';
+import { simulateRoamingStep } from '../../src/engine/simulation.js';
+import {
+  MAX_EVENT_CARD_BYTES,
+  MAX_RECOMMENDED_BUFFER_BYTES,
+  RoundRenderCache
+} from '../../src/renderer/cache.js';
+import {
+  renderBriefingCard,
+  renderCorpseEventCard,
+  renderGameOverCard,
+  renderVoteVerdictCard
+} from '../../src/renderer/eventCards.js';
+import type { PlayerState, StepIntent } from '../../src/engine/types.js';
 
 function makePlayer(id: string, name: string, role: PlayerState['role'], room: string): PlayerState {
   return {
@@ -12,64 +22,110 @@ function makePlayer(id: string, name: string, role: PlayerState['role'], room: s
     alive: true,
     spectator: false,
     role,
-    faction: role === 'killer' ? 'EVIL' : 'GOOD',
+    faction: role === 'devil' ? 'EVIL' : 'GOOD',
     currentRoom: room,
-    lastProtectedTargetId: null,
-    deathRound: null,
+    deathCycle: null,
+    deathStep: null,
     deathCause: null
   };
 }
 
-describe('Diegetic 3-Floor Folio Renderer & RoundRenderCache', () => {
-  it('pre-renders public, good, and evil WebP folio buffers under 450 KB each', async () => {
+describe('Diegetic 3-Floor Folio Renderer & Event Cards (v2)', () => {
+  it('pre-renders 3-tier folio WebP buffers (< 450 KB) and all 4 Diegetic Event Cards (< 100 KB)', async () => {
     const map = loadDefaultMap();
     const players: Record<string, PlayerState> = {
-      g1: makePlayer('g1', 'Alya', 'civilian', 'f1_entrance_hall'),
-      g2: makePlayer('g2', 'Bima', 'analyst', 'f1_shower'),
+      g1: makePlayer('g1', 'Alya', 'civilian', 'f1_courtroom'),
+      g2: makePlayer('g2', 'Bima', 'civilian', 'f1_courtyard'),
       v1: makePlayer('v1', 'Citra', 'civilian', 'f2_library'),
-      k1: makePlayer('k1', 'Eka', 'killer', 'b1f_cell_block')
+      d1: makePlayer('d1', 'Eka', 'devil', 'b1f_cell_block')
     };
-    const intents: Record<string, NightIntent> = {
-      g1: { playerId: 'g1', standbyRoomId: 'f1_lounge' },
-      g2: { playerId: 'g2', standbyRoomId: 'f1_shower' },
-      v1: { playerId: 'v1', standbyRoomId: 'f2_library' },
-      k1: { playerId: 'k1', standbyRoomId: 'f2_atelier', killTargetId: 'v1' }
+    const intents: Record<string, StepIntent> = {
+      g1: { playerId: 'g1', destinationRoomId: 'f1_lounge' },
+      g2: { playerId: 'g2', destinationRoomId: 'STAY' },
+      v1: { playerId: 'v1', destinationRoomId: 'STAY' },
+      d1: { playerId: 'd1', destinationRoomId: 'f2_library', devilMode: 'ambush' }
     };
 
-    const simulation = simulateNight({
-      round: 2,
+    const sim = simulateRoamingStep({
+      cycle: 1,
+      step: 1,
       map,
       players,
-      playerOrder: ['g1', 'g2', 'v1', 'k1'],
+      playerOrder: Object.keys(players),
       intents,
-      taskAssignments: {},
+      cycleTasks: {
+        g1: {
+          playerId: 'g1',
+          roomId: 'f1_infirmary',
+          risk: 'high',
+          taskTitle: 'Audit Arsip',
+          taskDescription: 'desc',
+          completed: false
+        }
+      },
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
       activeBlackoutNodeIds: [],
-      night1NoKill: true,
-      tasksCompletedBeforeNight: 1,
-      taskGoalTotal: 6,
       rng: createSeededRng(404)
     });
 
     const cache = new RoundRenderCache();
-    await cache.preRenderRound(map, simulation, players, { format: 'webp' });
+    await cache.preRenderStep(map, sim, players, { format: 'webp' });
 
-    const riffHeader = Buffer.from('RIFF');
-    const webpTag = Buffer.from('WEBP');
-    const pub = cache.getPublicMap();
-    const good = cache.getPlayerMap('g1');
-    const evil = cache.getPlayerMap('k1');
-    const deadVictim = cache.getPlayerMap('v1');
+    const riff = Buffer.from('RIFF');
+    const webp = Buffer.from('WEBP');
 
-    expect(pub).not.toBeNull();
-    expect(good).not.toBeNull();
-    expect(evil).not.toBeNull();
-    expect(deadVictim).toBeNull();
+    for (const buf of [cache.getPublicMap(), cache.getPlayerMap('g1'), cache.getPlayerMap('d1')]) {
+      expect(buf).not.toBeNull();
+      expect(buf!.subarray(0, 4).equals(riff)).toBe(true);
+      expect(buf!.subarray(8, 12).equals(webp)).toBe(true);
+      expect(buf!.byteLength).toBeLessThan(MAX_RECOMMENDED_BUFFER_BYTES);
+    }
+    expect(cache.getPlayerMap('v1')).toBeNull();
 
-    for (const buf of [pub!, good!, evil!]) {
-      expect(buf.subarray(0, 4).equals(riffHeader)).toBe(true);
-      expect(buf.subarray(8, 12).equals(webpTag)).toBe(true);
-      expect(buf.byteLength).toBeGreaterThan(15_000);
-      expect(buf.byteLength).toBeLessThan(MAX_RECOMMENDED_BUFFER_BYTES);
+    const cards = [
+      await renderBriefingCard({ cycle: 1, activeTaskCount: 2, highRiskCount: 1 }),
+      await renderCorpseEventCard({
+        cycle: 1,
+        discoveries: [],
+        missingNotices: [{ corpseId: 'c1', victimId: 'v1', victimName: 'Citra', lastFloor: '2F' }],
+        roomNameLookup: (r) => r
+      }),
+      await renderVoteVerdictCard({
+        cycle: 1,
+        resolution: {
+          executedPlayerId: null,
+          executedDisplayName: null,
+          skipped: true,
+          reason: 'tie_no_execution',
+          tally: { g1: 2, d1: 2 }
+        }
+      }),
+      await renderGameOverCard({
+        result: {
+          winnerFaction: 'GOOD',
+          reason: 'all_evil_eliminated',
+          cyclesPlayed: 2,
+          players: [],
+          taskProgress: { completedTotal: 3 },
+          endedAtIso: new Date().toISOString()
+        },
+        factionName: 'Tahanan',
+        headline: 'Kubu Tahanan Menang!',
+        subtext: 'Semua Devil diamankan.'
+      })
+    ];
+
+    for (const card of cards) {
+      expect(card.subarray(0, 4).equals(riff)).toBe(true);
+      expect(card.subarray(8, 12).equals(webp)).toBe(true);
+      expect(card.byteLength).toBeLessThan(MAX_EVENT_CARD_BYTES);
     }
 
     cache.clear();

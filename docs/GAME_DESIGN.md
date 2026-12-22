@@ -1,85 +1,79 @@
-# Lockstep — Game Design Specification
+# Lockstep — Game Design Specification (v2)
 
 ## 1. Core Concept & UX Philosophy
 
-**Lockstep** is a Voice-Chat-first Social Deduction game built directly on the authentic 3-floor + exterior Prison Manor floorplans of *Mahou Shoujo no Majo Saiban (Manosaba)*. Players discuss live in a single Discord Voice Channel while interacting exclusively with a single persistent Dashboard text channel using Ephemeral panels (zero DMs, zero public slash commands during Night). All visual maps follow a **Diegetic Gothic Investigation** ink-on-parchment style rendered as a single 3-floor composite folio.
+**Lockstep** is a Voice-Chat-first Social Deduction game built directly on the authentic 3-floor + exterior Prison Manor floorplans of *Mahou Shoujo no Majo Saiban (Manosaba)*. Players discuss live in a single Discord Voice Channel while interacting exclusively inside **one** persistent Dashboard text channel (`#papan-kontrol`) for mobile-first play (zero DMs, zero public slash commands during matches). All visual maps and event cards follow a **Diegetic Gothic Investigation** ink-on-parchment style.
 
-## 2. Game Loop & Phase State Machine
+## 2. Role Model & Room-Gimmick Philosophy
+
+Lockstep v2 uses **no static specialist player roles** (`analyst`/`medic` removed). Every player is either:
+
+| Role ID | Default Label | Faction | Capability |
+| :--- | :--- | :--- | :--- |
+| `civilian` | Tahanan | Good (`Tahanan`) | Uses Room Gimmicks, completes Enabler Tasks, inspects 3-tier spatial clues & TKPs. |
+| `devil` | Devil | Evil (`Devil`) | Sees High-Risk Task Radar, uses Dual-Mode Kill (`Sergap Ruangan` / `Buru Target`), `ignoreCorpse`, TKP tamper, Insinerator cooling, Blackout switches, and (for 2+ Devils) Private Thread `Ruang Gelap`. |
+
+Location-based abilities live on **8 interactive Room Gimmicks** (`src/config/gimmicks.ts`), triggered automatically when an alive player ends a roaming step in the room:
+
+- `f1_courtroom` (**Kotak Suara Sidang**): Inspects who **1 player** voted for in the previous anonymous meeting (selectable via `Aksi Khusus`).
+- `f2_library` (**Arsip Sensor Manor**): Reveals the room with the highest crossing traffic in the previous step.
+- `f1_infirmary` (**Ruang Medis & Forensik**): Grants **1-step kill immunity** while ending a step in `Klinik`, plus reports forensic temperature/ash tampering for discovered corpses.
+- `b1f_incinerator` (**Tungku Insinerator**): Devil cools/obscures the cycle's corpse temperature (`dingin`/ambiguous); Good checks whether the furnace was used this cycle.
+- `f2_atelier` (**Pemantau Lantai B1F**): Reports the implicit headcount of alive players on `B1F` at end of step.
+- `f2_recreation` (**Pemantau Lantai 1F**): Reports the implicit headcount of alive players on `1F` at end of step.
+- `ext_warehouse` / `ext_sunroom` (**Saklar Sektor Barat / Utara**): Good restores 1 active Blackout sector; Devil triggers Blackout on a chosen/random room for the next step.
+
+## 3. Game Loop & Phase State Machine (Hub: `f1_courtroom` / Ruang Sidang)
 
 1. **`LOBBY`**
-   - Open microphone in Voice Channel.
-   - Users joining the Voice Channel are auto-registered as active players unless toggled to Spectator. Leaving VC before match start removes them automatically.
-   - Host/players adjust match settings via interactive Dashboard controls (Evil count, Night 1 No-Kill toggle, phase timers, Selective Task ratio, theme preset).
-2. **`NIGHT_PREP` (Night 1)**
-   - All VC participants are Server-Muted. Discord avatars are pre-fetched once into RAM (`AvatarCache`).
-   - Roles are assigned deterministically and viewable anytime via `Check Role & Info`.
-   - Evil Private Thread is opened for Evil players.
-   - Default `night1NoKill: true` prevents minute-0 eliminations while players still pick initial Standby Rooms so Morning 1 generates concrete spatial evidence.
-3. **`DAY_REPORT` -> `DISCUSSION_VOTE`**
-   - Pre-rendered 3-floor Public Folio WebP and Morning Report are posted to the Dashboard anchor message.
-   - Alive players are unmuted in VC; dead players and late-joining Spectators remain Server-Muted.
-   - Players click `View Morning Map & Log` to inspect their pre-rendered personal 3-floor folio WebP + text log ephemerally.
-   - Players vote (or Skip) via the ephemeral `Vote` panel. A strict majority (`votes > floor(alive / 2)`) immediately locks in execution or skip; otherwise timer expiry resolves by strict plurality (ties result in no execution).
-4. **`NIGHT_ACTION` (Night 2+)**
+   - Open mic in Voice Channel; joining VC auto-registers players as active (or toggle Spectator).
+   - **Host Lobby (`👑`):** First active player is Host (auto-handoff if Host leaves VC or toggles Spectator). Active lobby players can run **`Vote Ganti Host`** (majority transfer) if the Host is AFK. Admins (`ManageChannels` / `ManageGuild`) can always override session controls.
+   - Configurable settings: Devil count (`1–3`), Roaming Steps per cycle (`3` or `4`), Step Timer (`15s` / `25s` / `40s`), Meeting Timer (`3m` / `5m`), Theme preset.
+2. **`BRIEFING_MEETING` (Cycle 1 Opening Discussion)**
+   - Alive players unmuted in `Ruang Sidang`; public Event Card announces total active & high-risk task counts (**never** locations).
+   - Ends when all alive players click **`Selesai Rapat`** or the briefing timer expires.
+3. **`ROAMING_STEP` $\leftrightarrow$ `ROAMING_PAUSE` (FNaF-Style Multi-Step Roaming)**
    - All VC participants are Server-Muted.
-   - Players submit night intents via the ephemeral `Night Action` panel.
-   - Once all alive players submit or the timer expires, simulation executes, buffers pre-render, and the game transitions to `DAY_REPORT`.
-5. **`GAME_OVER`**
-   - Triggered immediately after Night resolution or Day voting whenever:
-     - `aliveEvil === 0` -> Good faction wins.
-     - `aliveEvil >= aliveGood` -> Evil faction wins.
-   - All VC participants are unmuted, threads archive, and a structured `GameResult` object is emitted.
+   - Dashboard shows a **public 25-option destination dropdown** directly inside `#papan-kontrol` (`Diam di Tempat` + all 24 selectable rooms). Choices are confirmed privately via Ephemeral replies. Players who do not pick automatically stay put (`STAY`).
+   - On completion (all submitted or timer expired), the Dashboard switches to **`ROAMING_PAUSE`** (4s), removing the dropdown cleanly while pre-rendering every player's 3-tier WebP folio into RAM.
+   - Step 1 of every cycle uses a deterministic **3-wave departure stagger** (`(index + cycle) % 3`) from single-exit `f1_courtroom` to prevent tick-1 chokepoint pile-ups.
+4. **Forced Return $\rightarrow$ `DAY_REPORT` $\rightarrow$ `DISCUSSION_VOTE`**
+   - Triggered when `step === roamingStepsPerCycle` OR a corpse is discovered. All alive players automatically walk BFS back to `f1_courtroom` (still generating 3-tier clues).
+   - Alive players are unmuted. Event Card shows either Corpse Discovery (`Penemu`, `TKP`, `Suhu Hangat/Dingin`) or **Opsi A2 Missing Player** (`lastFloor` only while corpse remains unfound), plus any ambiguous abandoned-task anomalies.
+   - **Anonymous Voting:** Public tally shows counts per candidate/`SKIP` only (private `lastVoteByVoter` map is retained exclusively for the `f1_courtroom` Kotak Suara gimmick).
+5. **`VOTE_RESULT` (10s Verdict Pause)**
+   - Displays a Diegetic Verdict Event Card (`DIEKSEKUSI` / `SKIP` / `SERI` + anonymous tally). **Role reveal occurs exclusively at `GAME_OVER`.**
+   - Advancing out of `VOTE_RESULT` activates `tkpRevisitActive` on newly discovered corpses, resets Devil's cycle kill quota & Insinerator state, assigns fresh Enabler Tasks, and enters the next cycle's `ROAMING_STEP`.
+6. **`GAME_OVER`**
+   - Triggered when `aliveEvil === 0` (Good wins) or `aliveEvil >= aliveGood` (Devil wins). Unmutes everyone, archives threads, reveals all true roles, and emits `GameResult`.
 
-## 3. Authentic 3-Floor + Surround Manosaba Topology (32 Nodes, 24 Selectable Rooms)
+## 4. Three-Tier Diegetic Clue System
 
-All three textless cropped Manosaba floorplans (`assets/maps/{b1f,1f,2f}.png`, identical `1050×496` registration) are connected strictly along verified doorways, perimeter corridors, exterior paths, and the 2 cross-floor staircases (`B1F Tangga <-> 1F Lorong Sidang` and `1F Lobi Utama/Lounge <-> 2F Aula 2F`):
+- **Implicit Lv1 (`implicit_presence` — `?` silhouette, no count/name):**
+  - Strictly **indoor-only** (`!isOutdoor`) wall-adjacent audio (`wallAdjacentRoomIds`) behind solid walls with no doorway, OR any explicit sighting obscured by an active Sector Blackout.
+- **Implicit Lv2 (`implicit_count` — `×N` silhouette, no name):**
+  - Doorway line-of-sight (`doorSightRoomIds`) when passing in front of a room doorway reveals *how many* alive occupants are inside, without identities.
+- **Explicit (`explicit` — Vintage-Tinted Discord PFP + Name):**
+  - Direct passing (`same_node` while moving or `edge_swap` crossing opposite directions) OR ending a step in the same room (`final_room`, covering both players entering X or player D entering stationary player C's room Y).
 
-- **B1F (3 selectable rooms + 1 landing chokepoint):** `Kamar`, `Insinerator`, `Sel Isolasi` (hub: `Tangga B1F`).
-- **1F Interior (11 selectable rooms + 3 corridor hubs):** `Lobi Utama` (Match Spawn Hub), `Lounge`, `Ruang Tamu`, `Klinik`, `Gudang Kecil`, `WWC`, `Halaman Dalam`, `Ruang Mandi`, `Ruang Makan`, `Dapur`, `Ruang Sidang` (transit corridors: `Koridor Barat-Laut`, `Koridor Barat-Selatan`, `Lorong Sidang`).
-- **1F Exterior / Surround (6 selectable outdoor areas + 2 exterior paths):** `Halaman Depan`, `Gudang Luar`, `Sunroom`, `Ruang Api`, `Ruang Air`, `Ruang Tanah` (paths: `Jalur Luar Barat`, `Depan Guesthouse`).
-- **2F (4 selectable rooms + 2 corridor hubs):** `Aula 2F`, `Ruang Rekreasi`, `Atelier Noa`, `Perpustakaan` (corridors: `Koridor Selatan 2F`, `Koridor Keliling 2F`).
+## 5. Dual-Mode Devil Hunting, Multi-Devil Coordination & Persistent Corpses
 
-All 24 selectable rooms fit within a single Discord `StringSelectMenu` (max 25 options).
+- **Shared Kill Quota:** **1 successful kill per cycle** across the entire Devil faction (resets after `VOTE_RESULT`).
+- **Two Kill Modes (`⚡ Aksi Khusus`):**
+  1. **`Sergap Ruangan` (Ambush):** Available on all steps. Executes at end of step if the room contains **exactly 1 alive Good player** (and is not `f1_infirmary`). Empty rooms or rooms with $\ge 2$ Good abort harmlessly without spending the cycle quota. **Alive Devil teammates in the same room never block the kill** (supports 2-Devil pincer plays).
+  2. **`Buru Target` (Stalk):** Available from **Step 2+** (cooldown on Step 1). Tracks BFS shortest path to the chosen target's destination room; executes if target ends alone without Klinik protection. When 2+ Devils stalk the same target, the closest Devil by BFS distance executes (round/step-rotated tie-break).
+- **Multi-Devil Communication:**
+  - When `evilCount >= 2`, a Private Thread (**`Devil — Ruang Gelap`**) is auto-created inside `#papan-kontrol` (unlocked during Roaming, locked during Meetings).
+  - The ephemeral `⚡ Aksi Khusus` panel also displays live teammate draft plans (`room -> destination [mode]`) and a clickable thread link.
+- **Persistent Corpses & Post-Meeting TKP Revisit:**
+  - Undiscovered corpses remain in their kill room across steps and cycles (`Opsi A2`: meetings only report the victim is missing and their last floor).
+  - Good entering an undiscovered corpse room triggers discovery (`warm` if 0–1 step old and untampered; `cold` if $\ge 2$ steps or Insinerator-cooled). Devils can toggle **`Abaikan Mayat`** to pass silently without triggering the alarm; the killer never auto-discovers on the kill step itself.
+  - Once discovered and discussed, the TKP becomes active (`tkpRevisitActive`) in the next cycle: **Good** receives a real non-explicit escape-floor clue; **Devil** wipes forensics and plants a false clue framing another player.
 
-## 4. Discrete-Tick Traversal, Explicit vs. Implicit Clues & Target-Intercept Kill
+## 6. Enabler Task System
 
-- **Automatic Shortest Paths (BFS):** Players pick destinations only (never manual waypoints); routes always follow deterministic BFS shortest paths with lexicographical tie-breaking (`1 tick` per edge).
-- **Rush Hour Mitigation:**
-  - On **Night 1**, all players start at `Lobi Utama (1F)` with deterministic staggered departure (`0` or `1` tick).
-  - On **Night 2+**, every alive player departs from their previous Night's Standby Room (`currentRoom`).
-- **Two-Tier Diegetic Clue System:**
-  - **Explicit Clues (*Terlihat* — Discord PFP + Name + Tick):**
-    1. *Same-Node Collision:* `posA[t] === posB[t]` at `t >= 1`.
-    2. *Edge-Swap Hallway Collision:* `posA[t] === posB[t - 1] && posB[t] === posA[t - 1]` with `posA[t] !== posA[t - 1]`.
-    3. *Doorway Line-of-Sight (`doorSightRoomIds`):* Passing a corridor/hall node directly in front of a room's doorway reveals alive occupants inside that room.
-  - **Implicit Clues (*Terdengar / Siluet* — Blank Silhouette PFP Without Name):**
-    1. *Indoor Wall-Adjacent Audio (`wallAdjacentRoomIds`):* Strictly **indoor-only** (`!isOutdoor`). Passing an indoor corridor/room sharing a solid wall (no doorway) with an occupied indoor room produces blank silhouette PFP(s) without names (stacked with `×N` when 2+ players are inside). Never fires outdoors.
-    2. *Blackout Obscuring:* Any explicit sighting occurring inside or touching an active Sector Blackout node degrades to an implicit blank silhouette without name.
-- **Target-Intercept Kill Routing:**
-  - **Multi-Killer Coordination (2+ Evil):** Alive Evil Killers vote on a night target (majority/consensus). Exactly **one executing Killer** physically traverses the intercept route: chosen by shortest BFS distance to the target's Standby Room, breaking equidistant ties via deterministic round rotation (`(round - 1) % closest.length`). Non-executing Evil teammates travel normally (`Start -> Own Standby Room`) and appear on teammates' Tactical Maps.
-  - The engine computes: `Killer Start -> Target's Destination Room (Standby) -> Killer Standby Room`.
-  - If the Killer reaches the target's destination before the target arrives, the Killer waits until arrival tick, executes the kill (creating a corpse at that room unless blocked by Medic protection), then walks to the Killer's Standby Room.
-
-## 5. Selective Task System & Amber Flags
-
-- Each night, **40%–60%** of alive Good players (configurable, default `50%`) receive a room task assignment on selectable rooms. Players without a task walk straight to their Standby Room, preserving plausible deniability.
-- **Completed Task:** Increments the global Good task progress bar and grants a local adjacent-footsteps clue.
-- **Abandoned / Uncompleted Task (Amber Flag):** Never reveals who skipped a task. Triggers a **Sector Blackout** on the following night plus a neutral Morning Report system anomaly marker.
-
-## 6. Asymmetric Diegetic Investigation Folio Layers (3-Floor Composite WebP)
-
-1. **Public Map (Dashboard Embed):** All 3 floors on aged parchment, crimson wax-cross (`×`) Corpse TKP, charcoal-hatched Blackout/Anomaly marks. Zero routes or sightings.
-2. **Good Player Personal Map (Ephemeral):** Sketched deep-crimson ink route across floors with brass stair links (`ke 1F` / `ke 2F` / `ke B1F`), italic serif tick stamps, circular vintage-tinted **Discord PFP + Name** for Explicit clues, and **blank silhouette PFP(s) without name** for Implicit indoor audio/blackout clues.
-3. **Evil Player Tactical Map ("Cheat Sheet" — Ephemeral):**
-   - Evil player's real route + sepia dashed teammate paths.
-   - **Witness Alerts:** Soft radial wax-seal crimson wash + PFP/name for **Explicit** witnesses (identity leaked) vs. muted brass wash for **Implicit** witnesses (heard only — identity safe to bluff).
-   - **Safe Alibi Zones:** Muted sage/verdigris watercolor wash over every selectable room with zero visitors all night.
-
-## 7. MVP Role Roster (Themeable, Non-Hardcoded)
-
-| Role ID | Default Label | Faction | Night Capability |
-| :--- | :--- | :--- | :--- |
-| `civilian` | Tahanan | Good (`Tahanan`) | Eligible for Selective Tasks; standard route and Explicit/Implicit clues. |
-| `killer` | Pelaku | Evil (`Pelaku`) | Evil Private Thread, Target-Intercept Kill, Tactical Cheat-Sheet Folio. |
-| `analyst` | Pengamat | Good (`Tahanan`) | Inspects 1 Room (lists visitors) OR 1 Player (reveals room/tick movement trace) via dedicated Room & Player dropdowns. |
-| `medic` | Pengawal | Good (`Tahanan`) | Protects 1 player from elimination (cannot pick the same target two consecutive nights). Blocked kills still route the Killer physically across the map. |
+- Assigned to ~50% of alive Good players per cycle, including `highRiskTaskCount` (default `2`) **High-Risk Tasks**.
+- Only the task holder and Devil (via **High-Risk Task Radar** rings) know High-Risk Task room locations.
+- **Normal Task Completed:** Grants a non-explicit safe-floor clue.
+- **High-Risk Task Completed:** Either reveals a concrete Devil trail entry from the current cycle OR blocks Devil `Buru Target` (`stalk`) on the following step.
+- **Abandoned Task at Cycle End:** Triggers Sector Blackout on the room plus an ambiguous **framing anomaly** listing the owner alongside 1–2 other alive players.

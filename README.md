@@ -1,139 +1,70 @@
 # Lockstep
 
-**Lockstep** adalah Discord Bot bergenre *Voice-Chat-first Social Deduction* yang terinspirasi dari topologi rumah tahanan *Mahou Shoujo no Majo Saiban (Manosaba)*. Alih-alih mengandalkan tebak-tebakan buta atau DM berantakan, Lockstep memadukan diskusi langsung di satu Voice Channel dengan **simulasi pergerakan graf per-tick yang deterministik**, **tugas selektif (Amber Flags)**, dan **peta rute asimetris pre-rendered** langsung dari satu Dashboard interaktif ramah mobile.
+**Lockstep** adalah Discord Bot bergenre *Voice-Chat-first Social Deduction* berbasis denah 3 lantai + area luar *Mahou Shoujo no Majo Saiban (Manosaba)*. Seluruh alur bermain — diskusi VC, dropdown tujuan 24 ruangan + `Diam di Tempat`, tombol `Aksi Khusus`, peta investigasi 3 lantai pre-rendered, dan kartu event sidang — terpusat dalam **1 channel Dashboard (`#papan-kontrol`)** agar nyaman di HP.
 
 ---
 
-## Fitur Utama (MVP)
+## Fitur Utama (v2)
 
-- **Single-Message Dashboard & Zero DMs:** Semua kontrol pemain (`Cek Role & Info`, `Aksi Malam`, `Lihat Peta & Log Pagi`, `Voting`) berada pada satu pesan Dashboard persisten. Tidak ada DM dan tidak ada slash command saat malam (mencegah indikator mengetik dan perpindahan channel di HP).
-- **Kategori & Izin Fleksibel (`/lockstep-setup`):** Otomatis membuat 1 Kategori khusus berisi 1 Voice Channel, 1 Main Dashboard Text Channel, serta 2 Private Thread otomatis (**Ruang Gelap Pelaku** & **Ruang Arwah Makam**). Mendukung pembatasan ke role `member_role` tertentu (tersembunyi dari `@everyone`) atau terbuka langsung untuk `@everyone`.
-- **Voice Channel Auto-Register & Auto Server-Mute:**
-  - Saat `LOBBY`, pengguna yang masuk VC otomatis terdaftar sebagai pemain aktif (atau bisa toggle Mode Penonton).
-  - Saat `NIGHT`, semua peserta VC di-mute otomatis; saat `DAY`, hanya pemain hidup yang di-unmute (pemain gugur & penonton yang baru masuk tetap di-mute).
-  - Pemulihan unmute otomatis saat permainan selesai, dihentikan, atau bot menerima `SIGINT`/`SIGTERM`.
-- **Simulasi Graf 3 Lantai Asli Manosaba & Discrete-Tick Deterministik (`src/engine/`):**
-  - 32 node / 24 ruangan aktif lintas **B1F** (`Kamar`, `Insinerator`, `Sel Isolasi`), **Lantai 1** (`Lobi Utama`, `Lounge`, `R. Tamu`, `Klinik`, `Gudang Kecil`, `WWC`, `Halaman Dalam`, `R. Mandi`, `R. Makan`, `Dapur`, `R. Sidang`), **Area Luar** (`Halaman Depan`, `Gudang Luar`, `Sunroom`, `R. Api`, `R. Air`, `R. Tanah`), dan **Lantai 2** (`Aula 2F`, `R. Rekreasi`, `Atelier Noa`, `Perpustakaan`) terhubung lewat pintu, koridor keliling, dan 2 tangga antar-lantai.
-  - Jalur selalu dihitung otomatis menggunakan rute terpendek (BFS).
-  - **2 Jenis Clue:** **Eksplisit (*Terlihat*)** saat berpapasan atau melewati depan pintu ruangan (menampilkan **PFP Discord + Nama**), dan **Implisit (*Terdengar*)** khusus di dalam ruangan saat melewati koridor balik dinding tanpa pintu atau sektor Blackout (menampilkan **PFP siluet kosongan tanpa nama**, bertumpuk `×N` bila ada $\ge 2$ orang).
-  - **Target-Intercept Kill:** Pelaku berjalan fisik melintasi graf ke ruang tujuan target sebelum menuju ruang alibi sehingga saksi di sepanjang jalur dapat melihat atau mendengarnya.
-- **Selective Tasks & Amber Flags:** Hanya 40%–60% pemain kubu baik yang mendapat tugas tiap malam (menjaga *plausible deniability*). Tugas yang diabaikan tidak pernah membocorkan pelaku secara langsung, melainkan memicu **Sector Blackout** pada malam berikutnya.
-- **Peta Folio 3 Lantai Diegetic Pre-Rendered (`@napi-rs/canvas`, WebP `< 100 KB`):** Seluruh buffer WebP bergaya *Diegetic Ink-on-Parchment* (3 lantai dalam 1 lembar investigasi, label ruangan dirender dinamis lewat kode di atas denah `assets/maps/{b1f,1f,2f}.png`, PFP Discord di-pre-fetch sekali saat game dimulai) dirender ke RAM saat transisi `Malam -> Pagi`:
-  1. **Peta Publik:** Lokasi TKP silang tinta merah (`×`) & arsiran Anomali/Blackout tanpa rute pemain.
-  2. **Peta Pribadi Kubu Baik:** Rute tinta merah tua + stempel tangga antar-lantai + PFP & Nama (Eksplisit) + siluet PFP kosongan (Implisit).
-  3. **Peta Taktis Pelaku (*Cheat Sheet*):** Rute asli + posisi rekan, sapuan tinta merah saksi langsung vs kuning pudar saksi pendengaran, dan sapuan hijau verdigris pudar **Zona Alibi Aman** (ruangan dengan 0 pengunjung semalam).
-- **4 Peran Inti Themeable (Non-Hardcoded):** Default tema `Lockstep — Prison Manor` (`Tahanan`, `Pelaku`, `Pengamat`, `Pengawal`) dan tema cadangan `Bangsal Abu` (`Pasien`, `Penyusup`, `Detektif`, `Medis`) yang dikonfigurasi penuh di `src/config/themes.ts`.
-
----
-
-## Prasyarat
-
-- **Node.js** LTS (terverifikasi pada Node `v24.15.0`)
-- **Discord Bot Application** dari [Discord Developer Portal](https://discord.com/developers/applications)
-  - Aktifkan **Server Members Intent** di tab *Bot*.
-  - Undang bot ke server dengan scope `bot` + `applications.commands` dan izin:
-    - `Manage Channels`
-    - `Manage Threads` & `Create Private Threads` & `Send Messages in Threads`
-    - `View Channels`, `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `Manage Messages`
-    - `Connect`, `Speak`, `Mute Members`
-  - **Catatan Operasional:** Tempatkan role bot di atas role pemain agar izin channel/voice konsisten. Jika auto-mute gagal untuk pemain tertentu karena izin, Dashboard menampilkan peringatan agar pemain melakukan self-mute manual. State match aktif disimpan di memori (MVP), sehingga jika proses bot di-restart mendadak di tengah permainan, jalankan `/lockstep stop` setelah bot menyala kembali untuk meng-unmute VC dan membuka lobby baru.
+- **Single-Channel Dashboard & Zero DMs:** Semua kontrol pemain (`ROAMING_DEST_SELECT`, `Hasil & Peta Pribadi`, `Aksi Khusus`, `Cek Identitas`, `Voting Anonim`) berjalan di satu pesan Dashboard persisten.
+- **Host Lobby & AFK Transfer:** Pemain pertama di VC otomatis menjadi **Host Lobby (`👑`)**; pemain lain bisa memakai **`Vote Ganti Host`** jika Host AFK (admin `Manage Channels`/`Manage Guild` selalu bisa override).
+- **Multi-Step Roaming dari `Ruang Sidang` (`f1_courtroom`):**
+  - Dimulai dari **Rapat Awal (`BRIEFING_MEETING`)** di `Ruang Sidang`.
+  - Lanjut **3–4 langkah Roaming** bergaya FNaF (*step-teleport* + jejak rute BFS terpendek) dengan **3-wave departure stagger** di Langkah 1.
+  - Dropdown publik 25 opsi (`Diam di Tempat` + 24 ruangan) muncul langsung di Dashboard saat `ROAMING_STEP` dan otomatis dibersihkan saat jeda `ROAMING_PAUSE`.
+- **Tanpa Role Khusus Statis — 8 Gimmick Ruangan:**
+  - Semua pemain berstatus `Tahanan` atau `Devil`. Kemampuan khusus aktif otomatis dari ruangan yang ditempati (`Ruang Sidang` Kotak Suara, `Perpustakaan` Arsip Sensor, `Klinik` Perlindungan 1-step & Forensik, `Insinerator` Manipulasi/Cek Suhu, `Atelier Noa` Sensor B1F, `R. Rekreasi` Sensor 1F, `Gudang Luar`/`Sunroom` Saklar Blackout).
+- **Sistem Clue 3 Tingkat:**
+  - **Implisit Lv1 (`?`):** Khusus indoor di balik dinding solid (atau akibat Blackout) — hanya tahu ada/tidaknya orang.
+  - **Implisit Lv2 (`×N`):** Melewati depan pintu ruangan — tahu jumlah orang tanpa nama.
+  - **Eksplisit (PFP Discord + Nama):** Berpapasan langsung (`same_node`/`edge_swap`) atau mengakhiri langkah di ruangan yang sama.
+- **Dual-Mode Devil, Multi-Devil & Mayat Persisten:**
+  - **Kuota bersama 1 kill/siklus.** Mode **`Sergap Ruangan` (`ambush`)** gagal aman bila kosong/ramai (`>= 2` Good; rekan Devil tidak memblokir kill). Mode **`Buru Target` (`stalk`)** aktif mulai **Langkah 2** dengan konsensus BFS terdekat.
+  - Jika ada **2+ Devil**, bot otomatis membuat Private Thread **`Devil — Ruang Gelap`** (terbuka saat Roaming, terkunci saat Rapat) dan menampilkan rencana rekan secara live di panel `Aksi Khusus`.
+  - Mayat tetap di TKP sampai ditemukan (*Opsi A2*: bila belum ditemukan, rapat hanya menyebut korban hilang di lantai terakhirnya). Setelah disidangkan, TKP aktif kembali untuk investigasi forensik atau manipulasi Devil.
+- **Tugas Enabler (Normal & Risiko Tinggi):** Devil melihat ruangan Tugas Risiko Tinggi lewat **Radar**. Menyelesaikan Tugas Risiko Tinggi mengungkap jejak Devil atau memblokir mode `Buru Target`; mengabaikan tugas memicu Blackout + anomali ambigu.
+- **Kartu Event & Folio Diegetic WebP (`@napi-rs/canvas`):** Folio 3 lantai `1280×968` (`< 90 KB`) dan kartu event `760×340` (`< 25 KB`) bergaya *Diegetic Ink-on-Parchment* di-pre-render ke RAM sebelum unmute VC.
+- **Voting Anonim, Jeda Putusan & Auto-Unmute Restart:** Voting menampilkan tally anonim diikuti jeda `VOTE_RESULT` (role reveal hanya saat `GAME_OVER`). Saat startup, bot otomatis meng-unmute seluruh VC guild terdaftar di `data/guilds.json`.
 
 ---
 
-## Instalasi & Menjalankan Bot
+## Prasyarat & Instalasi
 
-1. **Install dependensi:**
-   ```bash
-   npm install
-   ```
+- **Node.js** LTS (`v24.15.0` terverifikasi).
+- **Discord Bot Application** dengan **Server Members Intent** aktif dan izin channel/thread/voice (`Manage Channels`, `Manage Threads`, `Create Private Threads`, `Send Messages in Threads`, `View Channels`, `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `Manage Messages`, `Connect`, `Speak`, `Mute Members`).
 
-2. **Konfigurasi environment:**
-   Salin `.env.example` menjadi `.env` lalu isi kredensial bot:
+1. `npm install`
+2. Salin `.env.example` ke `.env`:
    ```env
    DISCORD_TOKEN=token_bot_discord_anda
    DISCORD_CLIENT_ID=client_id_aplikasi_anda
-
-   # Opsional: isi ID server untuk registrasi slash command instan saat development
    DISCORD_GUILD_ID=
-
-   # Opsional: path gambar peta dasar 1200x800 (fallback dark-blueprint dipakai otomatis jika file belum ada)
-   LOCKSTEP_BASE_MAP_PATH=assets/map-base.png
    ```
-
-3. **Jalankan dalam mode development:**
-   ```bash
-   npm run dev
-   ```
-
-4. **Atau build & jalankan produksi:**
-   ```bash
-   npm run build
-   npm start
-   ```
+3. Jalankan `npm run dev` (atau `npm run build` lalu `npm start`).
 
 ---
 
-## Cara Setup & Bermain di Discord
+## Perintah Discord
 
-1. Jalankan `/lockstep-setup` di server Discord Anda (memerlukan izin `Manage Channels`):
-   - `member_role` *(opsional)*: pilih role Member agar kategori hanya terlihat oleh role tersebut dan tersembunyi dari `@everyone`. Kosongkan jika ingin terbuka untuk `@everyone`.
-   - `category_name` *(opsional)*: nama kategori khusus (default: `LOCKSTEP • Prison Manor`).
-2. Masuk ke Voice Channel **Ruang Sidang VC** dan buka channel teks **#papan-kontrol**.
-3. Atur opsi di Dashboard Lobby (jumlah Pelaku, Malam 1 No-Kill, rasio tugas, durasi malam, tema) lalu tekan **Mulai Game** (minimal 4 pemain aktif, rekomendasi 6–10 pemain).
-4. Selama permainan:
-   - **Cek Role & Info:** bisa ditekan kapan saja sepanjang permainan.
-   - **Aksi Malam:** pilih ruang standby, toggle tugas selektif (jika dapat), dan aksi peran dalam 1 panel ephemeral lalu tekan **Kunci & Kirim Aksi Malam**.
-   - **Lihat Peta & Log Pagi:** tampilkan peta PNG pribadi + log perpapasan saat siang secara ephemeral.
-   - **Voting:** pilih tersangka atau *Skip* (suara mayoritas langsung mengunci hasil).
-5. Perintah utilitas tambahan:
-   - `/lockstep lobby` — membuka/reset Lobby di Dashboard.
-   - `/lockstep sync-vc` — menyinkronkan ulang daftar pemain Lobby dari anggota VC.
-   - `/lockstep stop` — menghentikan sesi aktif, mengarsipkan thread, dan meng-unmute seluruh anggota VC.
+- `/lockstep-setup` *(izin `Manage Channels`)* — membuat kategori khusus (`Ruang Sidang VC` + `#papan-kontrol`). Mendukung opsi `member_role` (sembunyikan dari `@everyone`) dan `category_name`.
+- `/lockstep lobby` — membuka/reset Lobby (Host/Admin, atau siapa saja jika belum ada sesi).
+- `/lockstep sync-vc` — menyinkronkan ulang anggota VC ke Lobby (Host/Admin).
+- `/lockstep stop` — menghentikan sesi aktif, mengarsipkan thread, dan meng-unmute seluruh anggota VC (Host/Admin).
 
 ---
 
-## Kustomisasi Peta & Tema
-
-- **Gambar Peta Dasar Kustom:** Letakkan gambar PNG beresolusi `1200x800` di `assets/map-base.png` (atau sesuaikan `LOCKSTEP_BASE_MAP_PATH`). Jika file tidak ada, renderer otomatis menggambar peta *dark-blueprint* sesuai koordinat JSON.
-- **Topologi & Koordinat Ruangan:** Edit `src/config/map.json` (seluruh node dan edge divalidasi konektivitasnya secara otomatis saat startup).
-- **Tema & Teks UI:** Edit atau tambah preset baru di `src/config/themes.ts`.
-
----
-
-## Pengujian & Verifikasi Visual
+## Verifikasi & Pengembangan
 
 ```bash
-# Type-check strict TypeScript
-npm run typecheck
-
-# Jalankan seluruh unit test deterministik (Vitest)
-npm test
-
-# Hasilkan sample folio WebP ke tmp-renders/ (public.webp, good_player.webp, evil_cheatsheet.webp)
-npm run test:render
-
-# Jalankan simulasi Monte Carlo (500 malam/cohort) untuk metrik balance spasial 6/8/10 pemain
-npm run test:balance
+npm run typecheck    # Strict TypeScript check
+npm run build        # Compile ke dist/
+npm test             # Seluruh test Vitest (engine, renderer, discord)
+npm run test:render  # Render sample folio & event cards WebP ke tmp-renders/
+npm run test:balance # Simulasi Monte Carlo 500 siklus x 3 langkah/cohort
 ```
 
----
-
-## Struktur Proyek & Dokumentasi
-
-```text
-lockstep/
-├── docs/                  # Living documentation (ARCHITECTURE, GAME_DESIGN, STATE, CHANGELOG)
-├── src/
-│   ├── config/            # map.json, mapLoader, themes, defaults
-│   ├── engine/            # Pure deterministic state machine, BFS, tick simulation, tasks, intel
-│   ├── renderer/          # @napi-rs/canvas base map, 3-layer overlay renderer, RAM cache
-│   ├── discord/           # Setup command, permissions, VC mute manager, Dashboard, Private Threads
-│   └── index.ts           # Entrypoint & graceful shutdown
-└── tests/                 # Unit tests (engine, renderer, discord permissions)
-```
-
-Dokumentasi arsitektur dan spesifikasi lengkap tersedia di:
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+Dokumentasi lengkap:
 - [docs/GAME_DESIGN.md](docs/GAME_DESIGN.md)
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/STATE.md](docs/STATE.md)
 - [docs/CHANGELOG.md](docs/CHANGELOG.md)

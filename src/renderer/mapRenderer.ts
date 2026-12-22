@@ -1,14 +1,15 @@
 import type { Canvas, Image, SKRSContext2D } from '@napi-rs/canvas';
 import type {
-  EvilTacticalIntel,
+  DevilStepIntel,
   FloorId,
-  GoodPersonalIntel,
+  GoodStepIntel,
   MapDefinition,
   MapEdge,
   MapNode,
   PersonalSighting,
   PlayerTickPath,
-  PublicIntel
+  PublicStepIntel,
+  SightingSource
 } from '../engine/types.js';
 import { canonicalEdgeKey, getNodeMap } from '../engine/graph.js';
 import {
@@ -25,11 +26,10 @@ export interface RenderMapOptions extends BaseMapOptions {
   playerDisplayName?: string;
   themeTitle?: string;
   avatarCache?: AvatarCache;
-  /** Output image encoding. Defaults to 'webp' for fast mobile Discord delivery (< 450 KB). */
   format?: 'webp' | 'png';
+  corpseNamesByRoom?: Record<string, string>;
 }
 
-// Diegetic Gothic Investigation Palette (strictly muted ink-on-parchment)
 const INK = {
   crimson: '#8B1E24',
   driedBlood: '#9E2A2B',
@@ -38,8 +38,7 @@ const INK = {
   sepia: '#5C4B3B',
   brass: '#946B35',
   verdigris: '#3F6A58',
-  parchmentLight: '#E8DFD1',
-  parchmentHalo: 'rgba(222, 212, 200, 0.88)'
+  parchmentLight: '#E8DFD1'
 } as const;
 
 function buildEdgeLookup(map: MapDefinition): Map<string, MapEdge> {
@@ -50,10 +49,6 @@ function buildEdgeLookup(map: MapDefinition): Map<string, MapEdge> {
   return lookup;
 }
 
-/**
- * Resolves the exact floor-local polyline between adjacent nodes `from` and `to`,
- * preserving corridor bends and doorway crossings from `edge.waypoints`.
- */
 function resolveEdgePolyline(
   map: MapDefinition,
   from: MapNode,
@@ -62,29 +57,43 @@ function resolveEdgePolyline(
 ): Array<{ x: number; y: number }> {
   const edge = edgeLookup.get(canonicalEdgeKey(from.id, to.id));
   const raw: Array<[number, number]> = [[from.x, from.y]];
-
   if (edge?.waypoints && edge.waypoints.length > 0) {
     const pts = edge.from === from.id ? edge.waypoints : [...edge.waypoints].reverse();
-    for (const wp of pts) {
-      raw.push(wp);
-    }
+    for (const wp of pts) raw.push(wp);
   }
   raw.push([to.x, to.y]);
-
   return raw.map(([lx, ly]) => {
     const p = projectToFolio(map, from.floor, lx, ly);
     return { x: p.x, y: p.y };
   });
 }
 
-/**
- * Deterministic tiny hand-drawn ink jitter so strokes feel sketched by pen on paper
- * rather than sterile subway-map pipes.
- */
 function jitterPoint(x: number, y: number, seed: number, amp = 1.2): { x: number; y: number } {
-  const jx = Math.sin(seed * 12.9898) * amp;
-  const jy = Math.cos(seed * 78.233) * amp;
-  return { x: x + jx, y: y + jy };
+  return {
+    x: x + Math.sin(seed * 12.9898) * amp,
+    y: y + Math.cos(seed * 78.233) * amp
+  };
+}
+
+function drawInkWashHalo(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  rgb: [number, number, number],
+  peakAlpha = 0.36
+): void {
+  ctx.save();
+  ctx.globalCompositeOperation = 'multiply';
+  const grad = ctx.createRadialGradient(x, y, radius * 0.15, x, y, radius);
+  grad.addColorStop(0, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${peakAlpha})`);
+  grad.addColorStop(0.65, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${peakAlpha * 0.45})`);
+  grad.addColorStop(1, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 function drawSketchedPolyline(
@@ -97,7 +106,6 @@ function drawSketchedPolyline(
   if (points.length < 2) return;
   const { dashed = false, alpha = 0.84, offsetPx = 0, seedBase = 1 } = options;
 
-  // Compute slightly offset points for return trips on the same hallway
   const shifted = points.map((p, idx) => {
     if (offsetPx === 0) return p;
     const prev = points[Math.max(0, idx - 1)]!;
@@ -114,7 +122,6 @@ function drawSketchedPolyline(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Primary ink pass
   ctx.globalAlpha = alpha;
   ctx.lineWidth = lineWidth;
   if (dashed) ctx.setLineDash([8, 6]);
@@ -126,7 +133,6 @@ function drawSketchedPolyline(
   }
   ctx.stroke();
 
-  // Subtle secondary dry-pen pass for organic ink bleed
   if (!dashed) {
     ctx.globalAlpha = alpha * 0.35;
     ctx.lineWidth = Math.max(1.2, lineWidth * 0.55);
@@ -140,7 +146,6 @@ function drawSketchedPolyline(
   }
   ctx.setLineDash([]);
 
-  // Tapered quill arrowhead along the longest segment
   let bestIdx = 0;
   let bestLen = 0;
   for (let i = 0; i < shifted.length - 1; i++) {
@@ -168,11 +173,9 @@ function drawSketchedPolyline(
     ctx.closePath();
     ctx.fill();
   }
-
   ctx.restore();
 }
 
-// Exact floor-local staircase icon anchors on the cropped 1050x496 Manosaba assets
 const STAIR_ANCHORS: Record<string, [number, number]> = {
   'b1f_landing->1F': [666, 218],
   'f1_courtroom_passage->B1F': [672, 224],
@@ -191,7 +194,6 @@ function drawStairTransitionStamp(
 ): void {
   const r = Math.max(6, 9 * scale);
   placer.reserveCircle(x, y, r + 3);
-
   ctx.save();
   ctx.globalCompositeOperation = 'multiply';
   ctx.strokeStyle = INK.brass;
@@ -200,7 +202,6 @@ function drawStairTransitionStamp(
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.stroke();
-
   ctx.setLineDash([3, 3]);
   ctx.beginPath();
   ctx.arc(x, y, r + 3, 0, Math.PI * 2);
@@ -225,31 +226,23 @@ function drawRouteStartEndMarkers(
   color: string,
   placer: LabelPlacer
 ): { startRoomId: string; endRoomId: string } {
-  const lastActive = path.diedAtTick ?? path.positions.length - 1;
   const startNode = nodeMap.get(path.startRoomId);
-  const endRoomId = path.standbyRoomId;
-  const endNode = nodeMap.get(endRoomId);
-
-  // Find actual arrival tick at standby room (not padded idle ticks)
-  let endTick = lastActive;
-  for (let t = lastActive; t >= 1; t--) {
+  const endNode = nodeMap.get(path.endRoomId);
+  let endTick = path.positions.length - 1;
+  for (let t = endTick; t >= 1; t--) {
     if (path.positions[t] !== path.positions[t - 1]) {
       endTick = t;
       break;
     }
   }
-  if (path.positions[0] === endRoomId && path.positions.every((p) => p === endRoomId)) {
-    endTick = 0;
-  }
+  const stationary = path.startRoomId === path.endRoomId && path.positions.every((p) => p === path.startRoomId);
+  if (stationary) endTick = 0;
 
-  const sameStartAndEnd = path.startRoomId === endRoomId && endTick === 0;
-
-  if (startNode && sameStartAndEnd) {
+  if (startNode && stationary) {
     const pos = projectToFolio(map, startNode.floor, startNode.x, startNode.y);
     const r = startNode.floor === '1F' ? 9.5 : 7;
     placer.reserveCircle(pos.x, pos.y, r + 3);
     drawInkWashHalo(ctx, pos.x, pos.y, r * 2.4, [139, 30, 36], 0.28);
-
     ctx.save();
     ctx.fillStyle = color;
     ctx.strokeStyle = INK.parchmentLight;
@@ -258,7 +251,6 @@ function drawRouteStartEndMarkers(
     ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-
     ctx.fillStyle = INK.parchmentLight;
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, r * 0.38, 0, Math.PI * 2);
@@ -266,21 +258,19 @@ function drawRouteStartEndMarkers(
     ctx.restore();
 
     const fSize = startNode.floor === '1F' ? 12 : 9.5;
-    drawDiegeticText(ctx, 'DIAM (t0)', pos.x, pos.y - r - 10, {
+    drawDiegeticText(ctx, 'DIAM', pos.x, pos.y - r - 10, {
       font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
       color: INK.charcoal,
       placer,
       fontSizeHint: fSize
     });
-    return { startRoomId: path.startRoomId, endRoomId };
+    return { startRoomId: path.startRoomId, endRoomId: path.endRoomId };
   }
 
-  // START marker: crisp hollow ivory-filled double ink ring (immediately reads as departure origin)
   if (startNode) {
     const pos = projectToFolio(map, startNode.floor, startNode.x, startNode.y);
     const r = startNode.floor === '1F' ? 9 : 6.5;
     placer.reserveCircle(pos.x, pos.y, r + 3);
-
     ctx.save();
     ctx.fillStyle = INK.parchmentLight;
     ctx.strokeStyle = INK.charcoal;
@@ -289,14 +279,12 @@ function drawRouteStartEndMarkers(
     ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, r + 3, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
-
     const fSize = startNode.floor === '1F' ? 12 : 9.5;
     drawDiegeticText(ctx, 'MULAI (t0)', pos.x, pos.y - r - 10, {
       font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
@@ -306,29 +294,24 @@ function drawRouteStartEndMarkers(
     });
   }
 
-  // END marker: bold filled dried-blood wax-pin bullseye with radial ink wash (eye snaps here instantly!)
   if (endNode) {
     const pos = projectToFolio(map, endNode.floor, endNode.x, endNode.y);
     const r = endNode.floor === '1F' ? 10 : 7.5;
     placer.reserveCircle(pos.x, pos.y, r + 3);
     drawInkWashHalo(ctx, pos.x, pos.y, r * 2.8, [158, 42, 43], 0.36);
-
     ctx.save();
     ctx.fillStyle = color;
     ctx.strokeStyle = INK.charcoal;
-    ctx.lineWidth = startNode?.floor === '1F' ? 2 : 1.6;
+    ctx.lineWidth = endNode.floor === '1F' ? 2 : 1.6;
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-
-    // Inner warm parchment pin dot
     ctx.fillStyle = INK.parchmentLight;
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, r * 0.36, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-
     const fSize = endNode.floor === '1F' ? 12 : 9.5;
     drawDiegeticText(ctx, `AKHIR (t${endTick})`, pos.x, pos.y + r + 11, {
       font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
@@ -337,8 +320,7 @@ function drawRouteStartEndMarkers(
       fontSizeHint: fSize
     });
   }
-
-  return { startRoomId: path.startRoomId, endRoomId };
+  return { startRoomId: path.startRoomId, endRoomId: path.endRoomId };
 }
 
 function drawDiegeticRoute(
@@ -354,21 +336,16 @@ function drawDiegeticRoute(
   highlightEndpoints = true
 ): void {
   const edgeUseCount = new Map<string, number>();
-  const lastActive = path.diedAtTick ?? path.positions.length - 1;
-
-  for (let t = 1; t <= lastActive; t++) {
+  for (let t = 1; t < path.positions.length; t++) {
     const fromId = path.positions[t - 1]!;
     const toId = path.positions[t]!;
     if (fromId === toId) continue;
-
     const from = nodeMap.get(fromId);
     const to = nodeMap.get(toId);
     if (!from || !to) continue;
 
     const key = canonicalEdgeKey(fromId, toId);
     const edge = edgeLookup.get(key);
-
-    // Cross-floor staircase transition: draw short ink lead-in to the actual staircase icon on both floors
     if (from.floor !== to.floor || edge?.isStairs) {
       const fromStairLocal = STAIR_ANCHORS[`${from.id}->${to.floor}`];
       const toStairLocal = STAIR_ANCHORS[`${to.id}->${from.floor}`];
@@ -382,24 +359,11 @@ function drawDiegeticRoute(
         : pToNode;
 
       if (fromStairLocal) {
-        drawSketchedPolyline(
-          ctx,
-          [{ x: pFromNode.x, y: pFromNode.y }, { x: pFromStair.x, y: pFromStair.y }],
-          color,
-          baseWidth * (from.floor === '1F' ? 0.9 : 0.65),
-          { dashed, seedBase: t * 19 }
-        );
+        drawSketchedPolyline(ctx, [pFromNode, pFromStair], color, baseWidth * (from.floor === '1F' ? 0.9 : 0.65), { dashed, seedBase: t * 19 });
       }
       if (toStairLocal) {
-        drawSketchedPolyline(
-          ctx,
-          [{ x: pToStair.x, y: pToStair.y }, { x: pToNode.x, y: pToNode.y }],
-          color,
-          baseWidth * (to.floor === '1F' ? 0.9 : 0.65),
-          { dashed, seedBase: t * 23 }
-        );
+        drawSketchedPolyline(ctx, [pToStair, pToNode], color, baseWidth * (to.floor === '1F' ? 0.9 : 0.65), { dashed, seedBase: t * 23 });
       }
-
       drawStairTransitionStamp(ctx, pFromStair.x, pFromStair.y, to.floor, pFromStair.scale, placer);
       drawStairTransitionStamp(ctx, pToStair.x, pToStair.y, from.floor, pToStair.scale, placer);
       continue;
@@ -410,70 +374,14 @@ function drawDiegeticRoute(
     const scale = from.floor === '1F' ? 1 : 0.68;
     const offset = count === 0 ? 0 : count % 2 === 1 ? 5 * scale : -5 * scale;
     const pts = resolveEdgePolyline(map, from, to, edgeLookup);
-    drawSketchedPolyline(ctx, pts, color, baseWidth * scale, {
-      dashed,
-      offsetPx: offset,
-      seedBase: t * 13 + count
-    });
+    drawSketchedPolyline(ctx, pts, color, baseWidth * scale, { dashed, offsetPx: offset, seedBase: t * 13 + count });
   }
 
-  // Draw bold, unmistakable START (hollow ring) and END (wax-pin bullseye) markers for primary routes
-  let endpoints: { startRoomId: string; endRoomId: string } | null = null;
   if (highlightEndpoints) {
-    endpoints = drawRouteStartEndMarkers(ctx, map, path, nodeMap, color, placer);
-  }
-
-  // Minimal italic serif tick stamps beside intermediate waypoints (skipping redundant start/end ticks already shown)
-  const ticksByNode = new Map<string, number[]>();
-  for (let t = 0; t <= lastActive; t++) {
-    const room = path.positions[t]!;
-    const prev = t > 0 ? path.positions[t - 1] : null;
-    const isWaypoint = path.waypoints.some((w) => w.tick === t && w.roomId === room);
-    if (t === 0 || room !== prev || isWaypoint) {
-      if (endpoints && ((t === 0 && room === endpoints.startRoomId) || room === endpoints.endRoomId)) {
-        continue;
-      }
-      const arr = ticksByNode.get(room) ?? [];
-      if (!arr.includes(t)) arr.push(t);
-      ticksByNode.set(room, arr);
-    }
-  }
-
-  for (const [roomId, ticks] of ticksByNode.entries()) {
-    const node = nodeMap.get(roomId);
-    if (!node) continue;
-    const pos = projectToFolio(map, node.floor, node.x, node.y);
-    const label = ticks.map((t) => `t${t}`).join(',');
-    const fSize = node.floor === '1F' ? 11 : 9;
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = color;
-    ctx.globalAlpha = 0.85;
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, node.floor === '1F' ? 4 : 3, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    drawDiegeticText(
-      ctx,
-      label,
-      pos.x + (node.floor === '1F' ? 16 : 12),
-      pos.y + (node.floor === '1F' ? 10 : 8),
-      {
-        font: `italic bold ${fSize}px Georgia, "Times New Roman", serif`,
-        color,
-        placer,
-        fontSizeHint: fSize
-      }
-    );
+    drawRouteStartEndMarkers(ctx, map, path, nodeMap, color, placer);
   }
 }
 
-/**
- * Draws a circular vintage-tinted Discord PFP photo clipping + classic serif Name (EXPLICIT CLUE).
- * Falls back gracefully to a diegetic charcoal-parchment monogram stamp if offline/uncached.
- */
 function drawExplicitPfpClue(
   ctx: SKRSContext2D,
   x: number,
@@ -488,12 +396,9 @@ function drawExplicitPfpClue(
 ): void {
   placer.reserveCircle(x, y, radius + 2);
   ctx.save();
-
-  // Subtle drop shadow directly onto parchment
   ctx.shadowColor = 'rgba(28, 22, 18, 0.42)';
   ctx.shadowBlur = 5;
   ctx.shadowOffsetY = 2;
-
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.fillStyle = INK.parchmentLight;
@@ -501,19 +406,15 @@ function drawExplicitPfpClue(
   ctx.shadowBlur = 0;
   ctx.shadowOffsetY = 0;
 
-  // Clip circular avatar portrait
   ctx.save();
   ctx.beginPath();
   ctx.arc(x, y, radius - 1.5, 0, Math.PI * 2);
   ctx.clip();
-
   if (avatar) {
     ctx.drawImage(avatar, x - radius, y - radius, radius * 2, radius * 2);
-    // Warm sepia/parchment glaze so Discord PFP harmonizes with Manosaba aged paper
     ctx.fillStyle = 'rgba(120, 96, 72, 0.20)';
     ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
   } else {
-    // Vintage ink-monogram portrait fallback
     ctx.fillStyle = '#d4c8ba';
     ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
     const initial = (displayName.trim()[0] ?? '?').toUpperCase();
@@ -525,21 +426,13 @@ function drawExplicitPfpClue(
   }
   ctx.restore();
 
-  // Hand-drawn ink ring around photo clip (never sterile pure-white pill stroke)
   ctx.strokeStyle = ringColor;
   ctx.lineWidth = 2.2;
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(28, 25, 23, 0.45)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.arc(x, y, radius + 2, 0.3, Math.PI * 1.85);
-  ctx.stroke();
   ctx.restore();
 
-  // Classic serif Discord Name + tick directly on parchment (collision-checked!)
   const label = prefix ? `${prefix} ${displayName} · t${tick}` : `${displayName} · t${tick}`;
   const fSize = radius >= 15 ? 11 : 9;
   drawDiegeticText(ctx, label, x, y + radius + 10, {
@@ -550,7 +443,7 @@ function drawExplicitPfpClue(
   });
 }
 
-function drawBlankSilhouetteCircle(ctx: SKRSContext2D, x: number, y: number, radius: number): void {
+function drawBlankSilhouetteCircle(ctx: SKRSContext2D, x: number, y: number, radius: number, borderColor: string): void {
   ctx.save();
   ctx.shadowColor = 'rgba(28, 22, 18, 0.35)';
   ctx.shadowBlur = 4;
@@ -564,8 +457,6 @@ function drawBlankSilhouetteCircle(ctx: SKRSContext2D, x: number, y: number, rad
   ctx.beginPath();
   ctx.arc(x, y, radius - 1.5, 0, Math.PI * 2);
   ctx.clip();
-
-  // Classic headless/bust silhouette avatar in muted charcoal ink
   ctx.fillStyle = 'rgba(46, 38, 33, 0.78)';
   ctx.beginPath();
   ctx.arc(x, y - radius * 0.22, radius * 0.34, 0, Math.PI * 2);
@@ -575,7 +466,7 @@ function drawBlankSilhouetteCircle(ctx: SKRSContext2D, x: number, y: number, rad
   ctx.fill();
   ctx.restore();
 
-  ctx.strokeStyle = INK.sepia;
+  ctx.strokeStyle = borderColor;
   ctx.lineWidth = 1.8;
   ctx.setLineDash([4, 3]);
   ctx.beginPath();
@@ -586,79 +477,58 @@ function drawBlankSilhouetteCircle(ctx: SKRSContext2D, x: number, y: number, rad
 }
 
 /**
- * Draws blank silhouette PFP(s) WITHOUT any name (IMPLICIT CLUE: indoor wall audio or blackout).
- * Stacks multiple silhouettes + `×N` if 2+ people were heard behind the wall.
+ * 3-tier implicit silhouette marker:
+ * - `implicit_presence` (Lv1): `?` (someone is behind the wall / blackout, NO count/name)
+ * - `implicit_count` (Lv2): `×N` (doorway glimpse, count only, NO name)
  */
 function drawImplicitSilhouetteClue(
   ctx: SKRSContext2D,
   x: number,
   y: number,
-  count: number,
-  tick: number,
+  sighting: PersonalSighting,
   radius: number,
-  isAudioWave: boolean,
   placer: LabelPlacer
 ): void {
-  const visibleIcons = Math.min(3, Math.max(1, count));
-  const step = Math.round(radius * 0.75);
+  const isCount = sighting.clueTier === 'implicit_count';
+  const count = isCount ? (sighting.count ?? 1) : 1;
+  const visibleIcons = isCount ? Math.min(3, Math.max(1, count)) : 1;
+  const step = Math.round(radius * 0.72);
   const startX = x - ((visibleIcons - 1) * step) / 2;
 
   for (let i = 0; i < visibleIcons; i++) {
     placer.reserveCircle(startX + i * step, y, radius + 2);
   }
 
-  // Subtle acoustic ripple arcs for wall-audio clues
-  if (isAudioWave) {
+  if (sighting.source === 'wall_audio') {
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
     ctx.strokeStyle = INK.sepia;
-    ctx.globalAlpha = 0.55;
+    ctx.globalAlpha = 0.52;
     ctx.lineWidth = 1.4;
     for (const rOff of [5, 10]) {
       ctx.beginPath();
-      ctx.arc(x + ((visibleIcons - 1) * step) / 2, y, radius + rOff, -0.55, 0.55);
+      ctx.arc(x, y, radius + rOff, -0.55, 0.55);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(startX, y, radius + rOff, Math.PI - 0.55, Math.PI + 0.55);
+      ctx.arc(x, y, radius + rOff, Math.PI - 0.55, Math.PI + 0.55);
       ctx.stroke();
     }
     ctx.restore();
   }
 
+  const borderColor = isCount ? INK.brass : INK.sepia;
   for (let i = 0; i < visibleIcons; i++) {
-    drawBlankSilhouetteCircle(ctx, startX + i * step, y, radius);
+    drawBlankSilhouetteCircle(ctx, startX + i * step, y, radius, borderColor);
   }
 
-  // Strictly NO name — only optional count & tick in muted italic serif
-  const tag = count > 1 ? `×${count} · t${tick}` : `t${tick}`;
+  const tag = isCount ? `×${count} · t${sighting.tick}` : `? · t${sighting.tick}`;
   const fSize = radius >= 14 ? 11 : 9;
   drawDiegeticText(ctx, tag, x, y + radius + 10, {
     font: `italic bold ${fSize}px Georgia, "Times New Roman", serif`,
-    color: INK.sepia,
+    color: borderColor,
     placer,
     fontSizeHint: fSize
   });
-}
-
-function drawInkWashHalo(
-  ctx: SKRSContext2D,
-  x: number,
-  y: number,
-  radius: number,
-  rgb: [number, number, number],
-  peakAlpha = 0.36
-): void {
-  ctx.save();
-  ctx.globalCompositeOperation = 'multiply';
-  const grad = ctx.createRadialGradient(x, y, radius * 0.15, x, y, radius);
-  grad.addColorStop(0, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${peakAlpha})`);
-  grad.addColorStop(0.65, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${peakAlpha * 0.45})`);
-  grad.addColorStop(1, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0)`);
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
 }
 
 function drawBlackoutInkHatch(
@@ -672,7 +542,6 @@ function drawBlackoutInkHatch(
   const rx = 44 * scale;
   const ry = 22 * scale;
   drawInkWashHalo(ctx, x, y, 48 * scale, [72, 56, 40], 0.38);
-
   ctx.save();
   ctx.globalCompositeOperation = 'multiply';
   ctx.strokeStyle = 'rgba(68, 52, 36, 0.55)';
@@ -694,25 +563,17 @@ function drawBlackoutInkHatch(
   });
 }
 
-function drawFolioMarginHeader(
-  ctx: SKRSContext2D,
-  leftTitle: string,
-  rightNote: string
-): void {
-  // Friendly, zero-clutter diegetic folio margin header directly on parchment (NO dark header bar!)
+function drawFolioMarginHeader(ctx: SKRSContext2D, leftTitle: string, rightNote: string): void {
   drawDiegeticText(ctx, leftTitle, 40, 34, {
     font: 'bold 20px Georgia, "Times New Roman", serif',
     color: '#221a15',
     align: 'left'
   });
-
   drawDiegeticText(ctx, rightNote, FOLIO_WIDTH - 40, 35, {
     font: 'italic 13px Georgia, "Times New Roman", serif',
     color: '#4e3e32',
     align: 'right'
   });
-
-  // Thin hand-drawn charcoal rule separating top margin from 1F plate
   ctx.save();
   ctx.strokeStyle = 'rgba(66, 51, 40, 0.40)';
   ctx.lineWidth = 1;
@@ -723,29 +584,56 @@ function drawFolioMarginHeader(
   ctx.restore();
 }
 
+function drawHighRiskRadarRing(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  scale: number,
+  placer: LabelPlacer
+): void {
+  const r = 24 * scale;
+  drawInkWashHalo(ctx, x, y, r * 1.6, [148, 107, 53], 0.35);
+  ctx.save();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.strokeStyle = INK.brass;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  const fSize = scale >= 0.9 ? 11 : 9;
+  drawDiegeticText(ctx, '! Tugas Tinggi', x, y - r - 8, {
+    font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
+    color: '#6b471c',
+    placer,
+    fontSizeHint: fSize
+  });
+}
+
 function resolveSightingFolioCoords(
   map: MapDefinition,
   nodeMap: Map<string, MapNode>,
   edgeLookup: Map<string, MapEdge>,
-  kind: 'same_node' | 'edge_swap',
+  source: SightingSource,
   nodeId?: string,
   edge?: [string, string]
 ): { x: number; y: number; scale: number } | null {
-  if (kind === 'same_node' && nodeId) {
-    const n = nodeMap.get(nodeId);
-    return n ? projectToFolio(map, n.floor, n.x, n.y) : null;
-  }
-  if (kind === 'edge_swap' && edge) {
+  if (source === 'edge_swap' && edge) {
     const a = nodeMap.get(edge[0]);
     const b = nodeMap.get(edge[1]);
     if (!a || !b) return null;
-    if (a.floor !== b.floor) {
-      return projectToFolio(map, a.floor, a.x, a.y);
-    }
+    if (a.floor !== b.floor) return projectToFolio(map, a.floor, a.x, a.y);
     const pts = resolveEdgePolyline(map, a, b, edgeLookup);
     const mid = pts[Math.floor(pts.length / 2)]!;
     const pA = projectToFolio(map, a.floor, a.x, a.y);
     return { x: mid.x, y: mid.y, scale: pA.scale };
+  }
+  if (nodeId) {
+    const n = nodeMap.get(nodeId);
+    return n ? projectToFolio(map, n.floor, n.x, n.y) : null;
   }
   return null;
 }
@@ -760,44 +648,25 @@ function drawSightingsOnFolio(
   avatarCache?: AvatarCache
 ): void {
   const stackCounts = new Map<string, number>();
-  const resolved: Array<{
-    sighting: PersonalSighting;
-    px: number;
-    py: number;
-    radius: number;
-  }> = [];
+  const resolved: Array<{ sighting: PersonalSighting; px: number; py: number; radius: number }> = [];
 
-  // Pass 1: compute coordinates & pre-reserve ALL PFP circles so captions never land behind a neighbor's avatar!
   for (const sighting of sightings) {
-    const coords = resolveSightingFolioCoords(
-      map,
-      nodeMap,
-      edgeLookup,
-      sighting.kind,
-      sighting.nodeId,
-      sighting.edge
-    );
+    const coords = resolveSightingFolioCoords(map, nodeMap, edgeLookup, sighting.source, sighting.nodeId, sighting.edge);
     if (!coords) continue;
-
-    const locKey = `${Math.round(coords.x / 20)}_${Math.round(coords.y / 20)}`;
+    const locKey = `${Math.round(coords.x / 22)}_${Math.round(coords.y / 22)}`;
     const idx = stackCounts.get(locKey) ?? 0;
     stackCounts.set(locKey, idx + 1);
-
     const is1F = coords.scale >= 0.9;
     const radius = is1F ? 15 : 12;
-    const stepX = radius * 4.4;
-    const offsetX = idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (stepX * Math.ceil(idx / 2));
-    const offsetY = is1F ? -16 : -12;
+    const offsetX = idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (radius * 4.4 * Math.ceil(idx / 2));
     const px = coords.x + offsetX;
-    const py = coords.y + offsetY;
-
+    const py = coords.y - (is1F ? 16 : 12);
     placer.reserveCircle(px, py, radius + 3);
     resolved.push({ sighting, px, py, radius });
   }
 
-  // Pass 2: draw portraits and collision-free captions
   for (const { sighting, px, py, radius } of resolved) {
-    if (sighting.clueType === 'explicit' && sighting.otherPlayerId) {
+    if (sighting.clueTier === 'explicit' && sighting.otherPlayerId) {
       drawExplicitPfpClue(
         ctx,
         px,
@@ -810,50 +679,54 @@ function drawSightingsOnFolio(
         INK.crimson
       );
     } else {
-      drawImplicitSilhouetteClue(
-        ctx,
-        px,
-        py,
-        sighting.count,
-        sighting.tick,
-        radius - 1,
-        sighting.source === 'wall_audio',
-        placer
-      );
+      drawImplicitSilhouetteClue(ctx, px, py, sighting, radius - 1, placer);
     }
   }
 }
 
 async function encodeCanvas(canvas: Canvas, format: 'webp' | 'png'): Promise<Buffer> {
-  if (format === 'png') {
-    return canvas.encode('png');
-  }
-  return canvas.encode('webp', 86);
+  return format === 'png' ? canvas.encode('png') : canvas.encode('webp', 86);
 }
 
 /**
- * Layer 1: Public Map (Dashboard Embed — 3-Floor Diegetic Folio)
- * Shows macro layout, crimson wax-cross Corpse TKP, and charcoal-hatched Blackout/Anomaly marks.
- * Shows ZERO player routes or sightings.
+ * Layer 1: Public Reference / Overview Folio
+ * Shows discovered TKPs (crimson wax-cross ×), active Blackouts, and Ruang Sidang hub wax seal.
  */
 export async function renderPublicMap(
   map: MapDefinition,
-  intel: PublicIntel,
+  intel: PublicStepIntel,
   options: RenderMapOptions = {}
 ): Promise<Buffer> {
   const { canvas, placer } = await createDiegeticFolioCanvas(map, options);
   const ctx = canvas.getContext('2d');
   const nodeMap = getNodeMap(map);
 
-  const leftTitle = `${options.themeTitle ?? 'LOCKSTEP'} — Peta Publik (Hari ${intel.round})`;
-  const rightNote =
-    intel.deaths.length > 0
-      ? `${intel.deaths.length} korban ditemukan · Tugas ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`
-      : intel.noKillNight
-        ? `Malam 1 (Tanpa Eliminasi) · Tugas ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`
-        : `Nihil korban semalam · Tugas ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`;
+  const stepLabel = intel.isForcedReturn
+    ? `Siklus ${intel.cycle} · Kembali ke R. Sidang`
+    : intel.step === 0
+      ? `Siklus ${intel.cycle} · Posisi Awal`
+      : `Siklus ${intel.cycle} · Langkah ${intel.step}`;
 
-  drawFolioMarginHeader(ctx, leftTitle, rightNote);
+  drawFolioMarginHeader(
+    ctx,
+    `${options.themeTitle ?? 'LOCKSTEP'} — Denah Publik`,
+    `${stepLabel} · Tugas Aktif: ${intel.activeTaskCount}`
+  );
+
+  // Subtle wax-seal ring on Ruang Sidang hub
+  const hub = nodeMap.get(map.hubNodeId);
+  if (hub) {
+    const pos = projectToFolio(map, hub.floor, hub.x, hub.y);
+    drawInkWashHalo(ctx, pos.x, pos.y, 34 * pos.scale, [148, 107, 53], 0.30);
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = INK.brass;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, 16 * pos.scale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   for (const nodeId of intel.activeBlackoutNodeIds) {
     const node = nodeMap.get(nodeId);
@@ -862,21 +735,12 @@ export async function renderPublicMap(
     drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'sektor gelap', placer);
   }
 
-  for (const nodeId of intel.systemAnomalyNodeIds) {
-    if (intel.activeBlackoutNodeIds.includes(nodeId)) continue;
-    const node = nodeMap.get(nodeId);
-    if (!node) continue;
-    const pos = projectToFolio(map, node.floor, node.x, node.y);
-    drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'anomali (gelap besok)', placer);
-  }
-
-  // Wax-seal dried-blood cross (`×`) at each corpse TKP
-  for (const death of intel.deaths) {
-    const node = nodeMap.get(death.roomId);
+  const corpseNames = options.corpseNamesByRoom ?? {};
+  for (const roomId of intel.discoveredTkpRoomIds) {
+    const node = nodeMap.get(roomId);
     if (!node) continue;
     const pos = projectToFolio(map, node.floor, node.x, node.y);
     const s = pos.scale;
-
     drawInkWashHalo(ctx, pos.x, pos.y, 44 * s, [158, 42, 43], 0.42);
     placer.reserveCircle(pos.x, pos.y, 16 * s);
 
@@ -894,8 +758,9 @@ export async function renderPublicMap(
     ctx.stroke();
     ctx.restore();
 
-    const fSize = s >= 0.9 ? 13 : 10;
-    drawDiegeticText(ctx, `× TKP: ${death.victimName}`, pos.x, pos.y + 24 * s, {
+    const label = corpseNames[roomId] ? `× TKP: ${corpseNames[roomId]}` : '× TKP';
+    const fSize = s >= 0.9 ? 12 : 10;
+    drawDiegeticText(ctx, label, pos.x, pos.y + 24 * s, {
       font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
       color: INK.crimson,
       placer,
@@ -907,13 +772,11 @@ export async function renderPublicMap(
 }
 
 /**
- * Layer 2: Good Player Personal Folio (Raw Intel — Ephemeral)
- * Draws hand-sketched crimson/charcoal ink route across all 3 floors, Explicit PFP+Name
- * sightings, and Implicit blank-silhouette audio clues (without names).
+ * Layer 2: Good Player Personal Step Folio (3-tier sightings!)
  */
 export async function renderGoodPersonalMap(
   map: MapDefinition,
-  intel: GoodPersonalIntel,
+  intel: GoodStepIntel,
   options: RenderMapOptions = {}
 ): Promise<Buffer> {
   const { canvas, placer } = await createDiegeticFolioCanvas(map, options);
@@ -922,13 +785,14 @@ export async function renderGoodPersonalMap(
   const edgeLookup = buildEdgeLookup(map);
 
   const playerLabel = options.playerDisplayName ?? intel.playerId;
-  const explicitCount = intel.sightings.filter((s) => s.clueType === 'explicit').length;
-  const implicitCount = intel.sightings.filter((s) => s.clueType === 'implicit').length;
+  const exp = intel.sightings.filter((s) => s.clueTier === 'explicit').length;
+  const cnt = intel.sightings.filter((s) => s.clueTier === 'implicit_count').length;
+  const prs = intel.sightings.filter((s) => s.clueTier === 'implicit_presence').length;
 
   drawFolioMarginHeader(
     ctx,
-    `Catatan Investigasi: ${playerLabel} (Malam ${intel.round})`,
-    `Terlihat: ${explicitCount} · Terdengar: ${implicitCount} · Cincin kosong = Mulai · Titik merah = Akhir`
+    `Jejak: ${playerLabel} (S${intel.cycle}·L${intel.step})`,
+    `Eksplisit: ${exp} · Pintu: ${cnt} · Dinding: ${prs}`
   );
 
   for (const nodeId of intel.activeBlackoutNodeIds) {
@@ -938,40 +802,50 @@ export async function renderGoodPersonalMap(
     drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'gelap', placer);
   }
 
-  // Own sketched dried-blood / deep crimson ink path
-  drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.6, placer, false);
-
-  // Subtle waypoint serif annotations
-  const taskWp = intel.path.waypoints.find((w) => w.kind === 'task');
-  if (taskWp) {
-    const n = nodeMap.get(taskWp.roomId);
-    if (n) {
-      const p = projectToFolio(map, n.floor, n.x, n.y);
-      const fSize = n.floor === '1F' ? 11 : 9;
-      drawDiegeticText(ctx, 'tugas selesai', p.x, p.y + (n.floor === '1F' ? 18 : 13), {
-        font: `italic bold ${fSize}px Georgia, "Times New Roman", serif`,
-        color: INK.verdigris,
-        placer,
-        fontSizeHint: fSize
-      });
+  // Subtle brass hint on own uncompleted task room
+  if (intel.currentTask && !intel.currentTask.completed) {
+    const taskNode = nodeMap.get(intel.currentTask.roomId);
+    if (taskNode) {
+      const p = projectToFolio(map, taskNode.floor, taskNode.x, taskNode.y);
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.strokeStyle = intel.currentTask.risk === 'high' ? INK.crimson : INK.verdigris;
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 22 * p.scale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      const fSize = taskNode.floor === '1F' ? 11 : 9;
+      drawDiegeticText(
+        ctx,
+        intel.currentTask.risk === 'high' ? 'Tugas Tinggi' : 'Tugasmu',
+        p.x,
+        p.y + (taskNode.floor === '1F' ? 28 : 20),
+        {
+          font: `italic bold ${fSize}px Georgia, "Times New Roman", serif`,
+          color: intel.currentTask.risk === 'high' ? INK.crimson : INK.verdigris,
+          placer,
+          fontSizeHint: fSize
+        }
+      );
     }
   }
 
-  // Explicit PFP+Name & Implicit Blank Silhouette Clues
+  drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.6, placer, false);
   drawSightingsOnFolio(ctx, map, nodeMap, edgeLookup, intel.sightings, placer, options.avatarCache);
 
   return encodeCanvas(canvas, options.format ?? 'webp');
 }
 
 /**
- * Layer 3: Evil Player Tactical Folio ("Cheat Sheet" — Ephemeral)
- * Muted verdigris ink wash for Safe Alibi Zones (0 visitors), dried-blood real route,
- * sepia dashed teammate paths, and wax-seal crimson ink-wash Witness Halos
- * distinguishing Explicit witnesses (name leaked!) vs Implicit audio witnesses.
+ * Layer 3: Devil Tactical Folio ("Cheat Sheet")
+ * Includes High-Risk Task Radar rings, Safe Alibi Zones, teammate paths, and 3-tier Witness Alerts.
  */
 export async function renderEvilTacticalMap(
   map: MapDefinition,
-  intel: EvilTacticalIntel,
+  intel: DevilStepIntel,
   options: RenderMapOptions = {}
 ): Promise<Buffer> {
   const { canvas, placer } = await createDiegeticFolioCanvas(map, options);
@@ -980,27 +854,26 @@ export async function renderEvilTacticalMap(
   const edgeLookup = buildEdgeLookup(map);
 
   const playerLabel = options.playerDisplayName ?? intel.playerId;
-  const explicitWitnesses = intel.witnessAlerts.filter((w) => w.clueType === 'explicit').length;
-  const implicitWitnesses = intel.witnessAlerts.filter((w) => w.clueType === 'implicit').length;
+  const expW = intel.witnessAlerts.filter((w) => w.clueTier === 'explicit').length;
+  const impW = intel.witnessAlerts.filter((w) => w.clueTier !== 'explicit').length;
 
   drawFolioMarginHeader(
     ctx,
-    `Peta Taktis Pelaku: ${playerLabel} (Malam ${intel.round})`,
-    `Saksi Langsung: ${explicitWitnesses} · Hanya Dengar: ${implicitWitnesses} · Alibi Hijau Pudar: ${intel.safeAlibiZones.emptyNodeIds.length} ruang`
+    `Peta Taktis Devil: ${playerLabel} (S${intel.cycle}·L${intel.step})`,
+    `Saksi Eksplisit: ${expW} · Implisit: ${impW} · Radar Tinggi: ${intel.highRiskTaskRoomIds.length} ruang`
   );
 
-  // 1. Muted Sage/Verdigris watercolor ink wash on Safe Alibi Zones (0 visitors all night)
+  // Safe Alibi Zones (verdigris wash)
   for (const roomId of intel.safeAlibiZones.emptyNodeIds) {
     const node = nodeMap.get(roomId);
     if (!node) continue;
     const pos = projectToFolio(map, node.floor, node.x, node.y);
     const s = pos.scale;
-    drawInkWashHalo(ctx, pos.x, pos.y, 40 * s, [63, 106, 88], 0.34);
-
+    drawInkWashHalo(ctx, pos.x, pos.y, 40 * s, [63, 106, 88], 0.30);
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
     ctx.strokeStyle = INK.verdigris;
-    ctx.globalAlpha = 0.65;
+    ctx.globalAlpha = 0.6;
     ctx.lineWidth = 1.4;
     ctx.setLineDash([5, 4]);
     ctx.beginPath();
@@ -1010,6 +883,14 @@ export async function renderEvilTacticalMap(
     ctx.restore();
   }
 
+  // Devil Radar: High-Risk Task rooms
+  for (const roomId of intel.highRiskTaskRoomIds) {
+    const node = nodeMap.get(roomId);
+    if (!node) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    drawHighRiskRadarRing(ctx, pos.x, pos.y, pos.scale, placer);
+  }
+
   for (const nodeId of intel.activeBlackoutNodeIds) {
     const node = nodeMap.get(nodeId);
     if (!node) continue;
@@ -1017,10 +898,10 @@ export async function renderEvilTacticalMap(
     drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'gelap', placer);
   }
 
-  // 2. Teammate routes in muted sepia dashed ink (no big start/end pins so they don't compete with own route)
+  // Teammate routes (muted sepia dashed)
   for (const mate of intel.teammates) {
-    drawDiegeticRoute(ctx, map, mate.path, nodeMap, edgeLookup, INK.sepia, 2.5, placer, true, false);
-    const mateRoom = nodeMap.get(mate.standbyRoomId);
+    drawDiegeticRoute(ctx, map, mate.path, nodeMap, edgeLookup, INK.sepia, 2.4, placer, true, false);
+    const mateRoom = nodeMap.get(mate.endRoomId);
     if (mateRoom) {
       const p = projectToFolio(map, mateRoom.floor, mateRoom.x, mateRoom.y);
       const fSize = mateRoom.floor === '1F' ? 11 : 9;
@@ -1033,93 +914,41 @@ export async function renderEvilTacticalMap(
     }
   }
 
-  // 3. Killer's own real route in deep dried-blood crimson ink
+  // Own real route
   drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.8, placer, false);
 
-  const killWp = intel.path.waypoints.find((w) => w.kind === 'kill_site');
-  if (killWp) {
-    const n = nodeMap.get(killWp.roomId);
-    if (n) {
-      const p = projectToFolio(map, n.floor, n.x, n.y);
-      const fSize = n.floor === '1F' ? 12 : 9;
-      drawDiegeticText(
-        ctx,
-        intel.killSummary?.blocked ? '× cegat tertangkis' : '× lokasi cegat',
-        p.x,
-        p.y + (n.floor === '1F' ? 22 : 16),
-        {
-          font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
-          color: INK.waxRed,
-          placer,
-          fontSizeHint: fSize
-        }
-      );
-    }
-  }
-
-  // 4. Witness Halos (two-pass pre-reservation so witness captions never collide with neighbor PFP circles)
+  // Witness alerts (2-pass pre-reservation)
   const stackCounts = new Map<string, number>();
-  const resolvedWitnesses: Array<{
-    witness: EvilTacticalIntel['witnessAlerts'][number];
+  const resolved: Array<{
+    witness: DevilStepIntel['witnessAlerts'][number];
     px: number;
     py: number;
     radius: number;
   }> = [];
-
   for (const witness of intel.witnessAlerts) {
-    const coords = resolveSightingFolioCoords(
-      map,
-      nodeMap,
-      edgeLookup,
-      witness.kind,
-      witness.nodeId,
-      witness.edge
-    );
+    const coords = resolveSightingFolioCoords(map, nodeMap, edgeLookup, witness.source, witness.nodeId, witness.edge);
     if (!coords) continue;
-
-    const locKey = `${Math.round(coords.x / 22)}_${Math.round(coords.y / 22)}`;
-    const idx = stackCounts.get(locKey) ?? 0;
-    stackCounts.set(locKey, idx + 1);
-
+    const key = `${Math.round(coords.x / 22)}_${Math.round(coords.y / 22)}`;
+    const idx = stackCounts.get(key) ?? 0;
+    stackCounts.set(key, idx + 1);
     const is1F = coords.scale >= 0.9;
     const radius = is1F ? 15 : 12;
-    const offsetX = idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (radius * 4.4 * Math.ceil(idx / 2));
-    const px = coords.x + offsetX;
+    const px = coords.x + (idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (radius * 4.4 * Math.ceil(idx / 2)));
     const py = coords.y - (is1F ? 16 : 12);
-
     placer.reserveCircle(px, py, radius + 3);
-    resolvedWitnesses.push({ witness, px, py, radius });
+    resolved.push({ witness, px, py, radius });
   }
 
-  for (const { witness, px, py, radius } of resolvedWitnesses) {
-    if (witness.clueType === 'explicit') {
+  for (const { witness, px, py, radius } of resolved) {
+    if (witness.clueTier === 'explicit') {
       drawInkWashHalo(ctx, px, py, radius * 2.4, [185, 28, 28], 0.42);
-      drawExplicitPfpClue(
-        ctx,
-        px,
-        py,
-        witness.witnessDisplayName,
-        witness.tick,
-        options.avatarCache?.get(witness.witnessPlayerId),
-        radius,
-        placer,
-        INK.waxRed,
-        'Saksi:'
-      );
-    } else {
+      drawExplicitPfpClue(ctx, px, py, witness.witnessDisplayName, witness.tick, options.avatarCache?.get(witness.witnessPlayerId), radius, placer, INK.waxRed, 'Saksi:');
+    } else if (witness.clueTier === 'implicit_count') {
       drawInkWashHalo(ctx, px, py, radius * 1.9, [148, 107, 53], 0.30);
-      drawExplicitPfpClue(
-        ctx,
-        px,
-        py,
-        witness.witnessDisplayName,
-        witness.tick,
-        options.avatarCache?.get(witness.witnessPlayerId),
-        radius - 1,
-        placer,
-        INK.brass,
-        'Dengar:'
-      );
+      drawExplicitPfpClue(ctx, px, py, witness.witnessDisplayName, witness.tick, options.avatarCache?.get(witness.witnessPlayerId), radius - 1, placer, INK.brass, 'Pintu:');
+    } else {
+      drawInkWashHalo(ctx, px, py, radius * 1.6, [92, 75, 59], 0.24);
+      drawExplicitPfpClue(ctx, px, py, witness.witnessDisplayName, witness.tick, options.avatarCache?.get(witness.witnessPlayerId), radius - 2, placer, INK.sepia, 'Dengar:');
     }
   }
 

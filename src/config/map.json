@@ -3,7 +3,7 @@
   "name": "Manosaba Prison Manor",
   "width": 1050,
   "height": 496,
-  "hubNodeId": "f1_entrance_hall",
+  "hubNodeId": "f1_courtroom",
   "floorAssets": {
     "B1F": "assets/maps/b1f.png",
     "1F": "assets/maps/1f.png",

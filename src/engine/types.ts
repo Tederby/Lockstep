@@ -1,20 +1,35 @@
 export type GamePhase =
   | 'LOBBY'
-  | 'NIGHT_PREP'
-  | 'NIGHT_ACTION'
+  | 'BRIEFING_MEETING'
+  | 'ROAMING_STEP'
+  | 'ROAMING_PAUSE'
   | 'DAY_REPORT'
   | 'DISCUSSION_VOTE'
+  | 'VOTE_RESULT'
   | 'GAME_OVER';
 
-export type RoleId = 'civilian' | 'killer' | 'analyst' | 'medic';
+export type RoleId = 'civilian' | 'devil';
 
 export type Faction = 'GOOD' | 'EVIL';
 
 export type FloorId = 'B1F' | '1F' | '2F';
 
-export type ClueType = 'explicit' | 'implicit';
+/**
+ * 3-tier spatial clue model:
+ * - implicit_presence: indoor wall audio or blackout-obscured sighting (blank silhouette `?`, no count/name)
+ * - implicit_count: passing in front of a doorway (blank silhouette `×N`, no name)
+ * - explicit: direct pass (same_node/edge_swap) or sharing final room of a step (Discord PFP + Name)
+ */
+export type ClueTier = 'implicit_presence' | 'implicit_count' | 'explicit';
 
-export type SightingSource = 'same_node' | 'edge_swap' | 'door_sight' | 'wall_audio';
+export type SightingSource =
+  | 'same_node'
+  | 'edge_swap'
+  | 'final_room'
+  | 'door_sight'
+  | 'wall_audio';
+
+export type DevilActionMode = 'none' | 'ambush' | 'stalk';
 
 export interface MapNode {
   id: string;
@@ -27,9 +42,9 @@ export interface MapNode {
   selectable?: boolean;
   isOutdoor?: boolean;
   isChokepoint?: boolean;
-  /** Rooms visible through a doorway when passing this node (Explicit clue: PFP + Name). */
+  /** Rooms visible through a doorway when passing this node (Implicit Lv2: count only, no name). */
   doorSightRoomIds?: string[];
-  /** Indoor rooms adjacent behind a solid wall without a doorway (Implicit clue: blank silhouette, indoor-only). */
+  /** Indoor rooms adjacent behind a solid wall without a doorway (Implicit Lv1: presence only, indoor-only). */
   wallAdjacentRoomIds?: string[];
   /** Optional floor-local offset [dx, dy] for base room label placement to avoid walls/doorways. */
   labelOffset?: [number, number];
@@ -57,13 +72,15 @@ export interface MapDefinition {
 export interface GameConfig {
   themeId: string;
   evilCount: number;
-  night1NoKill: boolean;
-  nightDurationSeconds: number;
+  roamingStepsPerCycle: number;
+  roamingStepDurationSeconds: number;
+  roamingStepPauseSeconds: number;
+  briefingDurationSeconds: number;
   dayReportDurationSeconds: number;
   discussionVoteDurationSeconds: number;
+  voteResultDurationSeconds: number;
   selectiveTaskRatio: number;
-  includeAnalyst: boolean;
-  includeMedic: boolean;
+  highRiskTaskCount: number;
   minPlayers: number;
   maxPlayers: number;
   seed?: number;
@@ -77,49 +94,74 @@ export interface PlayerState {
   role: RoleId | null;
   faction: Faction | null;
   currentRoom: string;
-  lastProtectedTargetId: string | null;
-  deathRound: number | null;
-  deathCause: 'night_kill' | 'day_vote' | null;
+  deathCycle: number | null;
+  deathStep: number | null;
+  deathCause: 'devil_kill' | 'day_vote' | null;
 }
 
 export interface TaskAssignment {
   playerId: string;
   roomId: string;
+  risk: 'normal' | 'high';
   taskTitle: string;
   taskDescription: string;
+  completed: boolean;
+  completedStep?: number;
+  rewardClue?: string;
 }
 
-export interface NightIntent {
-  playerId: string;
-  standbyRoomId: string;
-  performTask?: boolean;
-  killTargetId?: string;
-  protectTargetId?: string;
-  inspectMode?: 'room' | 'player';
-  inspectTargetId?: string;
-}
-
-export interface PathWaypoint {
+export interface CorpseState {
+  id: string;
+  victimId: string;
+  victimName: string;
+  killerId: string;
   roomId: string;
-  kind: 'start' | 'task' | 'kill_site' | 'standby';
-  tick: number;
+  floor: FloorId;
+  killedCycle: number;
+  killedStep: number;
+  /** Next step room the killer moved toward (for forensic escape-direction clue) */
+  killerEscapeFloor?: FloorId;
+  killerEscapeWing?: string;
+  discovered: boolean;
+  discoveredById?: string;
+  discoveredByName?: string;
+  discoveredCycle?: number;
+  discoveredStep?: number;
+  bodyTemperature?: 'warm' | 'cold';
+  incineratedTamper: boolean;
+  /** Active for post-meeting revisit once discovered and discussed in a meeting */
+  tkpRevisitActive: boolean;
+  forensicWipedByDevil: boolean;
+  framedPlayerName?: string;
+  investigatedByIds: string[];
+}
+
+export interface StepIntent {
+  playerId: string;
+  /** Node ID or 'STAY' */
+  destinationRoomId: string;
+  devilMode?: DevilActionMode;
+  devilTargetId?: string;
+  /** Devil-only toggle to walk past undiscovered corpses silently without triggering discovery */
+  ignoreCorpse?: boolean;
+  /** Target player for room gimmicks like f1_courtroom Kotak Suara */
+  gimmickTargetPlayerId?: string;
+  /** Target room for Devil blackout breaker gimmicks */
+  gimmickTargetRoomId?: string;
 }
 
 export interface PlayerTickPath {
   playerId: string;
   startRoomId: string;
-  standbyRoomId: string;
-  staggerTicks: number;
+  endRoomId: string;
   positions: string[];
-  waypoints: PathWaypoint[];
-  diedAtTick?: number;
-  diedAtRoomId?: string;
+  diedAtEnd?: boolean;
 }
 
 export interface Encounter {
   id: string;
   tick: number;
-  kind: 'same_node' | 'edge_swap';
+  kind: 'same_node' | 'edge_swap' | 'final_room';
   playerAId: string;
   playerBId: string;
   nodeId?: string;
@@ -131,64 +173,99 @@ export interface DirectionalClue {
   id: string;
   observerId: string;
   tick: number;
-  clueType: ClueType;
+  clueTier: ClueTier;
   source: 'door_sight' | 'wall_audio';
   roomId: string;
   subjectPlayerIds: string[];
+  count?: number;
   obscuredByBlackout: boolean;
 }
 
-export interface NightDeath {
+export interface StepKill {
+  corpseId: string;
   victimId: string;
   victimName: string;
   killerId: string;
+  mode: 'ambush' | 'stalk';
   roomId: string;
-  tick: number;
+  cycle: number;
+  step: number;
 }
 
-export interface BlockedKill {
+export interface AbortedKill {
   killerId: string;
-  targetId: string;
-  medicId: string;
+  mode: 'ambush' | 'stalk';
   roomId: string;
-  tick: number;
+  reason:
+    | 'empty_room'
+    | 'crowded_room'
+    | 'clinic_protected'
+    | 'stalk_blocked'
+    | 'stalk_step1_cooldown'
+    | 'target_moved_or_crowded'
+    | 'quota_used';
 }
 
-export interface TaskOutcome {
+export interface CorpseDiscoveryEvent {
+  corpseId: string;
+  victimId: string;
+  victimName: string;
+  roomId: string;
+  floor: FloorId;
+  finderId: string;
+  finderName: string;
+  temperature: 'warm' | 'cold';
+  cycle: number;
+  step: number;
+}
+
+export interface MissingPlayerNotice {
+  corpseId: string;
+  victimId: string;
+  victimName: string;
+  lastFloor: FloorId;
+}
+
+export interface AbandonedTaskAnomaly {
+  roomId: string;
+  roomName: string;
+  suspectNames: string[];
+  blackoutApplied: boolean;
+}
+
+export interface GimmickOutcome {
   playerId: string;
   roomId: string;
-  taskTitle: string;
-  completed: boolean;
-  reason: 'completed' | 'abandoned' | 'interrupted_by_death';
-  localClue?: string;
+  gimmickName: string;
+  summary: string;
 }
 
-export interface AnalystReport {
-  analystId: string;
-  mode: 'room' | 'player';
-  targetId: string;
+export interface TaskCompletionOutcome {
+  playerId: string;
+  roomId: string;
+  risk: 'normal' | 'high';
+  taskTitle: string;
+  rewardClue: string;
+  blockedDevilStalk: boolean;
+}
+
+export interface TkpRevisitOutcome {
+  playerId: string;
+  roomId: string;
+  victimName: string;
+  action: 'investigated' | 'tampered';
   summary: string;
-  visitors?: Array<{
-    playerId?: string;
-    displayName: string;
-    tick: number;
-    obscured: boolean;
-  }>;
-  playerTrace?: Array<{
-    roomId: string;
-    tick: number;
-  }>;
 }
 
 export interface PersonalSighting {
   encounterId: string;
   tick: number;
-  clueType: ClueType;
+  clueTier: ClueTier;
   source: SightingSource;
-  kind: 'same_node' | 'edge_swap';
   otherPlayerId?: string;
   otherDisplayName: string;
-  count: number;
+  /** Defined only for explicit (1) and implicit_count (N); undefined for implicit_presence (?) */
+  count?: number;
   nodeId?: string;
   edge?: [string, string];
   obscuredByBlackout: boolean;
@@ -197,10 +274,9 @@ export interface PersonalSighting {
 export interface WitnessAlert {
   witnessPlayerId: string;
   witnessDisplayName: string;
-  clueType: ClueType;
+  clueTier: ClueTier;
   source: SightingSource;
   tick: number;
-  kind: 'same_node' | 'edge_swap';
   nodeId?: string;
   edge?: [string, string];
   obscuredByBlackout: boolean;
@@ -211,72 +287,103 @@ export interface SafeAlibiZones {
   emptyEdges: Array<[string, string]>;
 }
 
-export interface PublicIntel {
-  round: number;
-  deaths: Array<{
-    victimId: string;
-    victimName: string;
-    roomId: string;
-  }>;
+export interface PublicStepIntel {
+  cycle: number;
+  step: number;
+  isForcedReturn: boolean;
+  discoveredTkpRoomIds: string[];
   activeBlackoutNodeIds: string[];
-  nextBlackoutNodeIds: string[];
-  systemAnomalyNodeIds: string[];
-  taskProgress: {
-    completedTotal: number;
-    targetTotal: number;
-  };
-  noKillNight: boolean;
+  activeTaskCount: number;
+  corpseDiscoveries: CorpseDiscoveryEvent[];
+  missingNotices: MissingPlayerNotice[];
+  abandonedAnomalies: AbandonedTaskAnomaly[];
 }
 
-export interface GoodPersonalIntel {
+export interface GoodStepIntel {
   playerId: string;
-  round: number;
+  cycle: number;
+  step: number;
+  isForcedReturn: boolean;
   path: PlayerTickPath;
   sightings: PersonalSighting[];
-  taskOutcome?: TaskOutcome;
-  analystReport?: AnalystReport;
-  medicSavedTarget?: boolean;
+  gimmickOutcome?: GimmickOutcome;
+  taskCompletion?: TaskCompletionOutcome;
+  tkpRevisit?: TkpRevisitOutcome;
+  currentTask?: TaskAssignment;
   activeBlackoutNodeIds: string[];
 }
 
-export interface EvilTacticalIntel {
+export interface DevilStepIntel {
   playerId: string;
-  round: number;
+  cycle: number;
+  step: number;
+  isForcedReturn: boolean;
   path: PlayerTickPath;
   sightings: PersonalSighting[];
   teammates: Array<{
     playerId: string;
     displayName: string;
-    standbyRoomId: string;
+    endRoomId: string;
     path: PlayerTickPath;
   }>;
   witnessAlerts: WitnessAlert[];
   safeAlibiZones: SafeAlibiZones;
+  /** Rooms currently holding uncompleted High-Risk Tasks (Devil Radar!) */
+  highRiskTaskRoomIds: string[];
+  /** Solo rooms occupied by Good players at end of previous step (Devil scent!) */
+  previousStepSoloRooms: string[];
   killSummary?: {
     targetId: string;
     targetName: string;
     roomId: string;
-    blocked: boolean;
-    tick: number;
+    mode: 'ambush' | 'stalk';
   };
+  abortedKill?: AbortedKill;
+  gimmickOutcome?: GimmickOutcome;
+  tkpRevisit?: TkpRevisitOutcome;
   activeBlackoutNodeIds: string[];
 }
 
-export interface NightSimulationResult {
-  round: number;
+export interface DevilHistoryEntry {
+  cycle: number;
+  step: number;
+  roomId: string;
+  devilId: string;
+}
+
+export interface StepSimulationResult {
+  cycle: number;
+  step: number;
+  isForcedReturn: boolean;
   maxTick: number;
   pathsByPlayer: Record<string, PlayerTickPath>;
   encounters: Encounter[];
   directionalClues: DirectionalClue[];
-  deaths: NightDeath[];
-  blockedKills: BlockedKill[];
-  taskOutcomes: TaskOutcome[];
-  analystReports: Record<string, AnalystReport>;
-  activeBlackoutNodeIds: string[];
-  nextBlackoutNodeIds: string[];
-  publicIntel: PublicIntel;
-  goodIntelByPlayer: Record<string, GoodPersonalIntel>;
-  evilIntelByPlayer: Record<string, EvilTacticalIntel>;
+  kills: StepKill[];
+  abortedKills: AbortedKill[];
+  corpseDiscoveries: CorpseDiscoveryEvent[];
+  gimmickOutcomes: GimmickOutcome[];
+  taskCompletions: TaskCompletionOutcome[];
+  tkpRevisits: TkpRevisitOutcome[];
+  nextCorpses: CorpseState[];
+  blackoutNodeIdsAfter: string[];
+  devilStalkBlockedNextStep: boolean;
+  incineratorUsed: boolean;
+  trafficByRoom: Record<string, number>;
+  soloGoodRoomsEnd: string[];
+  publicIntel: PublicStepIntel;
+  goodIntelByPlayer: Record<string, GoodStepIntel>;
+  devilIntelByPlayer: Record<string, DevilStepIntel>;
+}
+
+export interface CycleReport {
+  cycle: number;
+  trigger: 'corpse_discovered' | 'steps_completed';
+  corpseDiscoveries: CorpseDiscoveryEvent[];
+  missingNotices: MissingPlayerNotice[];
+  abandonedAnomalies: AbandonedTaskAnomaly[];
+  tasksCompletedThisCycle: number;
+  forcedReturnResult: StepSimulationResult;
 }
 
 export interface VoteResolution {
@@ -290,37 +397,49 @@ export interface VoteResolution {
 export interface GameResult {
   winnerFaction: Faction;
   reason: 'all_evil_eliminated' | 'evil_parity_reached';
-  roundsPlayed: number;
+  cyclesPlayed: number;
   players: Array<{
     id: string;
     displayName: string;
     role: RoleId;
     faction: Faction;
     alive: boolean;
-    deathRound: number | null;
-    deathCause: 'night_kill' | 'day_vote' | null;
+    deathCycle: number | null;
+    deathStep: number | null;
+    deathCause: 'devil_kill' | 'day_vote' | null;
   }>;
   taskProgress: {
     completedTotal: number;
-    targetTotal: number;
   };
   endedAtIso: string;
 }
 
 export interface GameState {
   phase: GamePhase;
-  round: number;
+  cycle: number;
+  step: number;
   config: GameConfig;
+  hostId: string | null;
+  hostTransferVotes: Record<string, string>;
+  readyToRoamIds: string[];
   players: Record<string, PlayerState>;
   playerOrder: string[];
+  corpses: CorpseState[];
+  cycleKillUsed: boolean;
+  devilStalkBlockedNextStep: boolean;
+  incineratorUsedThisCycle: boolean;
+  devilStepHistory: DevilHistoryEntry[];
+  previousStepTraffic: Record<string, number>;
+  previousStepSoloRooms: string[];
   activeBlackoutNodeIds: string[];
-  currentNightTasks: Record<string, TaskAssignment>;
-  nightIntents: Record<string, NightIntent>;
-  lastNightResult: NightSimulationResult | null;
+  cycleTasks: Record<string, TaskAssignment>;
+  stepIntents: Record<string, StepIntent>;
+  lastStepResult: StepSimulationResult | null;
+  lastCycleReport: CycleReport | null;
   votes: Record<string, string>;
+  lastVoteByVoter: Record<string, string>;
   lastVoteResolution: VoteResolution | null;
   tasksCompletedTotal: number;
-  taskGoalTotal: number;
   result: GameResult | null;
   seedState: number;
 }

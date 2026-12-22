@@ -12,9 +12,9 @@ export interface SessionThreads {
 }
 
 /**
- * Manages the 2 auto-managed Private Threads inside the Main Dashboard channel:
- * 1. Evil Faction Thread (unlocked during Night, locked during Day)
- * 2. Graveyard Thread (eliminated players added on death to spectate/chat while VC-muted)
+ * Manages Private Threads inside the Main Dashboard channel:
+ * 1. Devil Private Thread (created ONLY when 2+ Devils exist, unlocked during Roaming, locked during Meetings)
+ * 2. Graveyard Thread (eliminated players added upon death to spectate/chat while VC-muted)
  */
 export class PrivateThreadManager {
   private threadsByGuild = new Map<string, SessionThreads>();
@@ -23,9 +23,13 @@ export class PrivateThreadManager {
     return this.threadsByGuild.get(guildId) ?? { evilThread: null, graveyardThread: null };
   }
 
+  public getEvilThreadId(guildId: string): string | null {
+    return this.threadsByGuild.get(guildId)?.evilThread?.id ?? null;
+  }
+
   public async provisionForMatch(
     dashboardChannel: TextChannel,
-    evilPlayerIds: string[],
+    devilPlayerIds: string[],
     theme: ThemeDefinition
   ): Promise<SessionThreads> {
     await this.archiveAndReset(dashboardChannel.guildId);
@@ -34,25 +38,27 @@ export class PrivateThreadManager {
     let evilThread: ThreadChannel | null = null;
     let graveyardThread: ThreadChannel | null = null;
 
-    try {
-      evilThread = await dashboardChannel.threads.create({
-        name: `${evilLabel} — Ruang Gelap`,
-        type: ChannelType.PrivateThread,
-        autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
-        invitable: false,
-        reason: 'Lockstep Evil Faction Private Thread'
-      });
+    if (devilPlayerIds.length >= 2) {
+      try {
+        evilThread = await dashboardChannel.threads.create({
+          name: `${evilLabel} — Ruang Gelap`,
+          type: ChannelType.PrivateThread,
+          autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
+          invitable: false,
+          reason: 'Lockstep Multi-Devil Private Thread'
+        });
 
-      for (const userId of evilPlayerIds) {
-        await evilThread.members.add(userId).catch(() => undefined);
+        for (const userId of devilPlayerIds) {
+          await evilThread.members.add(userId).catch(() => undefined);
+        }
+
+        await evilThread.send(
+          `Selamat datang di **Ruang Gelap (${evilLabel})**.\n` +
+            `Thread ini **terbuka saat fase Roaming** buat koordinasi Sergap/Buru Target dan **terkunci saat Rapat/Sidang**.`
+        );
+      } catch (err) {
+        console.error('[threads] Failed to create Devil private thread:', err);
       }
-
-      await evilThread.send(
-        `Selamat datang di **Ruang Gelap (${evilLabel})**.\n` +
-          `Thread ini otomatis **terbuka saat Malam** buat koordinasi target dan **terkunci saat Siang**.`
-      );
-    } catch (err) {
-      console.error('[threads] Failed to create Evil private thread:', err);
     }
 
     try {
@@ -86,11 +92,11 @@ export class PrivateThreadManager {
       await evilThread.setLocked(locked);
       await evilThread.send(
         locked
-          ? '☀️ **Siang tiba.** Ruang Gelap dikunci sampai malam berikutnya.'
-          : '🌙 **Malam tiba.** Ruang Gelap dibuka kembali untuk koordinasi.'
+          ? '☀️ **Rapat dimulai.** Ruang Gelap dikunci sampai roaming berikutnya.'
+          : '🌙 **Roaming dimulai.** Ruang Gelap dibuka untuk koordinasi Devil.'
       );
     } catch (err) {
-      console.error('[threads] Failed to toggle Evil thread lock:', err);
+      console.error('[threads] Failed to toggle Devil thread lock:', err);
     }
   }
 
