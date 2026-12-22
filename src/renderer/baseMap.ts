@@ -94,6 +94,59 @@ export class LabelPlacer {
     });
   }
 
+  public placeCircleAvoidingBoxes(
+    cx: number,
+    cy: number,
+    radius: number,
+    pad = 2
+  ): { x: number; y: number } {
+    const makeBox = (x: number, y: number): RectBox => ({
+      x1: x - radius - pad,
+      y1: y - radius - pad,
+      x2: x + radius + pad,
+      y2: y + radius + pad
+    });
+
+    const dy = radius + 8;
+    const dx = radius + 10;
+    const offsets: Array<[number, number]> = [
+      [0, 0],
+      [0, dy],
+      [0, -dy],
+      [dx, 0],
+      [-dx, 0],
+      [dx, dy],
+      [-dx, dy],
+      [dx, -dy],
+      [-dx, -dy],
+      [0, dy * 2],
+      [0, -dy * 2],
+      [dx * 2, 0],
+      [-dx * 2, 0],
+      [dx * 1.5, dy * 1.5],
+      [-dx * 1.5, dy * 1.5],
+      [dx * 1.5, -dy * 1.5],
+      [-dx * 1.5, -dy * 1.5]
+    ];
+
+    for (const [ox, oy] of offsets) {
+      const nx = cx + ox;
+      const ny = cy + oy;
+      const box = makeBox(nx, ny);
+      if (box.x1 < 24 || box.x2 > FOLIO_WIDTH - 24 || box.y1 < 52 || box.y2 > 948) {
+        continue;
+      }
+      if (!this.collides(box)) {
+        this.boxes.push(box);
+        return { x: nx, y: ny };
+      }
+    }
+
+    const fallback = makeBox(cx, cy);
+    this.boxes.push(fallback);
+    return { x: cx, y: cy };
+  }
+
   private collides(candidate: RectBox): boolean {
     for (const b of this.boxes) {
       if (

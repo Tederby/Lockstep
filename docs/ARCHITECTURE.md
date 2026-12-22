@@ -27,13 +27,13 @@ lockstep/
   - Static topology (`map.json`, hub `f1_courtroom`, 32 nodes / 24 selectable rooms), Room Gimmick registry (`gimmicks.ts`), map & gimmick validator (`mapLoader.ts`), Indonesian theme catalogs (`themes.ts`), and v2 default match settings (`defaults.ts`).
 - **`src/engine/` (100% Pure & Deterministic)**
   - Zero imports from `discord.js`, `@napi-rs/canvas`, `fs`, or environment variables. All randomness flows through Mulberry32 `SeededRng` (`src/engine/rng.ts`).
-  - Modules: `types.ts`, `rng.ts`, `graph.ts`, `tasks.ts`, `gimmickResolver.ts`, `intel.ts`, `simulation.ts`, `gameState.ts`, `balanceSim.ts`.
+  - Modules: `types.ts`, `rng.ts`, `graph.ts`, `tasks.ts`, `gimmickResolver.ts`, `intel.ts`, `simulation.ts`, `gameState.ts`, `botAi.ts`, `balanceSim.ts`.
 - **`src/renderer/` (`@napi-rs/canvas` — Diegetic Gothic Investigation Style)**
-  - `avatarCache.ts`: Pre-fetches Discord player avatars (`64×64`) once at `startMatch()` into RAM with vintage ink monogram fallback.
-  - `baseMap.ts`: Composites `assets/maps/{1f,2f,b1f}.png` into a `1280×1024` aged-parchment folio (`1F` top hero, `2F` bottom-left, `B1F` bottom-right, legend footer strip) and exports `drawRoomLabels()` + 2D bounding-box `LabelPlacer`.
-  - `mapRenderer.ts`: Enforces 5-layer z-order (floorplans → full-room `roomBounds`/`roomPolygon` washes → routes, endpoint pins & non-crossing curved dashed stair connectors → room names → topmost PFP/names & `?`/`×N` icons) with zero tick stamps and a ruled bottom Diegetic Legend bar.
+  - `avatarCache.ts`: Pre-fetches Discord player avatars (`64×64`) once at `startMatch()` into RAM (skipping virtual `isBotAi` players) with vintage ink monogram fallback.
+  - `baseMap.ts`: Composites `assets/maps/{1f,2f,b1f}.png` into a `1280×1024` aged-parchment folio (`1F` top hero, `2F` bottom-left, `B1F` bottom-right, legend footer strip) and exports `drawRoomLabels()` + 2D bounding-box `LabelPlacer` (including `placeCircleAvoidingBoxes()`).
+  - `mapRenderer.ts`: Enforces 5-layer z-order (floorplans → full-room `roomBounds`/`roomPolygon` washes → routes, endpoint pins & non-crossing curved dashed stair connectors → room names → collision-avoided topmost PFP/names & `?`/`×N` icons) with zero tick stamps and a ruled bottom Diegetic Legend bar.
   - `eventCards.ts`: Renders compact `760×340` Diegetic parchment WebP Event Cards (`renderBriefingCard`, `renderCorpseEventCard`, `renderVoteVerdictCard`, `renderGameOverCard`) using font-independent vector wax-seal emblems (`drawSealEmblem`).
-  - `cache.ts`: `RoundRenderCache` stores `publicBuffer`, `eventCardBuffer`, and per-player WebP `Buffer`s in RAM (`< 450 KB` folios, `< 100 KB` event cards).
+  - `cache.ts`: `RoundRenderCache` stores `publicBuffer`, `spectatorBuffer` (single shared omniscient folio per step), `eventCardBuffer`, and per-player WebP `Buffer`s in RAM (`< 450 KB` folios, `< 100 KB` event cards).
 - **`src/discord/` & `src/index.ts`**
   - Single-Message Dashboard (`dashboardManager.ts`), ephemeral/public interaction routing (`interactions.ts`), v2 phase orchestration & Host/DC management (`gameController.ts`), dynamic `memberRoleId`/`@everyone` overwrites (`permissions.ts`), guild binding persistence (`guildStore.ts`), slash commands (`setupCommand.ts`), Private Threads (`threadManager.ts`), VC mute sync (`voiceManager.ts`), and gateway bootstrap (`bot.ts`).
 
@@ -48,11 +48,14 @@ lockstep/
   - `VIEW_PERSONAL_MAP` strictly reads pre-rendered WebP buffers from `RoundRenderCache`.
   - `GameController.refreshDashboard()` coalesces and serializes concurrent edits per guild while `session.transitioning` blocks racing mutations.
 - **Host Authorization & VC Recovery:**
-  - `/lockstep` (`lobby`, `stop`, `sync-vc`) and Lobby config/start/reset buttons require **Lobby Host** or `ManageChannels`/`ManageGuild`.
+  - `/lockstep` (`lobby`, `stop`, `sync-vc`, `dev-test`) and Lobby config/start/reset/`Dev Test`/`Next Phase` buttons require **Lobby Host** (preferring human active players over `isBotAi`) or `ManageChannels`/`ManageGuild`.
   - `Events.ClientReady` runs `sweepStartupVoiceUnmute()` across all persisted guild bindings in `data/guilds.json` so unexpected restarts never leave VC participants permanently Server-Muted.
   - Active in-game VC disconnects are tracked via `disconnectedPlayerIds` (marked `🔌` on the Dashboard) and mute state is resynced on rejoin.
+- **Dev Test Mode & Virtual Bot AI Safety:**
+  - `DevTestSettings` (`enabled`, `targetTotalPlayers: 4 | 6 | 8 | 10`, `humanRoleOverride: 'random' | 'civilian' | 'devil'`) disables all automatic `phaseTimer` scheduling and auto-advances so testers step manually via **`⏭️ Next Phase`** (`GameController.advanceDevTestPhase()`).
+  - Virtual `isBotAi` players are skipped in `avatarCache.prefetchFromUrls()` and Discord thread `members.add()` calls; Lobby config is exposed via a 5-row ephemeral dropdown panel (**`⚙️ Pengaturan Sesi`**).
 - **Private Thread Lifecycle (`src/discord/threadManager.ts`):**
-  - **`Devil — Ruang Gelap`**: Created **only when `evilCount >= 2`**, unlocked during `ROAMING_STEP`/`ROAMING_PAUSE`, locked during `BRIEFING_MEETING`, `DAY_REPORT`, `DISCUSSION_VOTE`, and `VOTE_RESULT`.
+  - **`Devil — Ruang Gelap`**: Created **only when total Devils `>= 2`** (including Bot AI Devils in Dev Test; only human Devil IDs are added as members), unlocked during `ROAMING_STEP`/`ROAMING_PAUSE`, locked during `BRIEFING_MEETING`, `DAY_REPORT`, `DISCUSSION_VOTE`, and `VOTE_RESULT`.
   - **`Makam — Ruang Arwah`**: Always created per match; eliminated players join immediately upon death.
   - Both threads lock and archive cleanly on `GAME_OVER` or lobby reset.
 

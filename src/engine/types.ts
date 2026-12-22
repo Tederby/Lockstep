@@ -31,6 +31,8 @@ export type SightingSource =
 
 export type DevilActionMode = 'none' | 'ambush' | 'stalk';
 
+export type SpectatorMapMode = 'off' | 'dead_only' | 'all';
+
 export interface MapNode {
   id: string;
   name: string;
@@ -85,6 +87,7 @@ export interface GameConfig {
   voteResultDurationSeconds: number;
   selectiveTaskRatio: number;
   highRiskTaskCount: number;
+  spectatorMapMode: SpectatorMapMode;
   minPlayers: number;
   maxPlayers: number;
   seed?: number;
@@ -95,6 +98,7 @@ export interface PlayerState {
   displayName: string;
   alive: boolean;
   spectator: boolean;
+  isBotAi?: boolean;
   role: RoleId | null;
   faction: Faction | null;
   currentRoom: string;

@@ -4,6 +4,7 @@ import { loadDefaultMap } from '../../src/config/mapLoader.js';
 import {
   advanceFromRoamingPause,
   advanceFromVoteResult,
+  canViewSpectatorMap,
   castVote,
   createInitialGameState,
   enterDiscussionVote,
@@ -140,5 +141,39 @@ describe('Lockstep v2 GameState Machine & Host Lobby', () => {
     const end = resolveDayVote(state).state;
     expect(end.phase).toBe('GAME_OVER');
     expect(end.result?.winnerFaction).toBe('GOOD');
+  });
+
+  it('enforces canViewSpectatorMap across off, dead_only, and all modes', () => {
+    let state = createInitialGameState(createDefaultConfig({ spectatorMapMode: 'dead_only' }), map, 55);
+    state = registerPlayer(state, 'alive1', 'Alive', map.hubNodeId, false);
+    state = registerPlayer(state, 'dead1', 'Dead', map.hubNodeId, false);
+    state = registerPlayer(state, 'spec1', 'Spec', map.hubNodeId, true);
+    state = {
+      ...state,
+      players: {
+        ...state.players,
+        dead1: { ...state.players['dead1']!, alive: false, deathCycle: 1, deathCause: 'devil_kill' }
+      }
+    };
+
+    // dead_only
+    expect(canViewSpectatorMap(state, 'alive1')).toBe(false);
+    expect(canViewSpectatorMap(state, 'dead1')).toBe(true);
+    expect(canViewSpectatorMap(state, 'spec1')).toBe(false);
+    expect(canViewSpectatorMap(state, 'unregistered')).toBe(false);
+
+    // all
+    const allMode = { ...state, config: { ...state.config, spectatorMapMode: 'all' as const } };
+    expect(canViewSpectatorMap(allMode, 'alive1')).toBe(false);
+    expect(canViewSpectatorMap(allMode, 'dead1')).toBe(true);
+    expect(canViewSpectatorMap(allMode, 'spec1')).toBe(true);
+    expect(canViewSpectatorMap(allMode, 'unregistered')).toBe(true);
+
+    // off
+    const offMode = { ...state, config: { ...state.config, spectatorMapMode: 'off' as const } };
+    expect(canViewSpectatorMap(offMode, 'alive1')).toBe(false);
+    expect(canViewSpectatorMap(offMode, 'dead1')).toBe(false);
+    expect(canViewSpectatorMap(offMode, 'spec1')).toBe(false);
+    expect(canViewSpectatorMap(offMode, 'unregistered')).toBe(false);
   });
 });

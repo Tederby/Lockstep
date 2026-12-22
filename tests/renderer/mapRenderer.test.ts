@@ -81,7 +81,12 @@ describe('Diegetic 3-Floor Folio Renderer & Event Cards (v2)', () => {
     const riff = Buffer.from('RIFF');
     const webp = Buffer.from('WEBP');
 
-    for (const buf of [cache.getPublicMap(), cache.getPlayerMap('g1'), cache.getPlayerMap('d1')]) {
+    for (const buf of [
+      cache.getPublicMap(),
+      cache.getSpectatorMap(),
+      cache.getPlayerMap('g1'),
+      cache.getPlayerMap('d1')
+    ]) {
       expect(buf).not.toBeNull();
       expect(buf!.subarray(0, 4).equals(riff)).toBe(true);
       expect(buf!.subarray(8, 12).equals(webp)).toBe(true);
@@ -130,6 +135,7 @@ describe('Diegetic 3-Floor Folio Renderer & Event Cards (v2)', () => {
 
     cache.clear();
     expect(cache.getPublicMap()).toBeNull();
+    expect(cache.getSpectatorMap()).toBeNull();
     expect(cache.getCachedPlayerCount()).toBe(0);
   });
 });

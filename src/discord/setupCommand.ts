@@ -12,7 +12,7 @@ import {
   buildVoiceOverwrites
 } from './permissions.js';
 import type { GuildStore } from './guildStore.js';
-import type { GameController } from './gameController.js';
+import type { DevTestRoleOverride, GameController } from './gameController.js';
 
 export function buildSlashCommands() {
   const setupCmd = new SlashCommandBuilder()
@@ -43,6 +43,34 @@ export function buildSlashCommands() {
     )
     .addSubcommand((sub) =>
       sub.setName('sync-vc').setDescription('Sinkron ulang anggota Voice Channel ke Lobby.')
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('dev-test')
+        .setDescription('Aktifkan mode Dev Test (Bot AI heuristik + tombol Next Phase manual).')
+        .addIntegerOption((opt) =>
+          opt
+            .setName('players')
+            .setDescription('Total pemain (termasuk Bot AI)')
+            .setRequired(false)
+            .addChoices(
+              { name: '4 Pemain', value: 4 },
+              { name: '6 Pemain', value: 6 },
+              { name: '8 Pemain', value: 8 },
+              { name: '10 Pemain', value: 10 }
+            )
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('role')
+            .setDescription('Override peran untuk pemain manusia')
+            .setRequired(false)
+            .addChoices(
+              { name: 'Acak', value: 'random' },
+              { name: 'Tahanan / Pasien', value: 'civilian' },
+              { name: 'Devil', value: 'devil' }
+            )
+        )
     );
 
   return [setupCmd.toJSON(), controlCmd.toJSON()];
@@ -148,8 +176,8 @@ export async function handleLockstepControlCommand(
     interaction.memberPermissions
   );
 
-  // If no session exists yet, anyone can open `/lockstep lobby` and become Host.
-  if (!canManage && !(sub === 'lobby' && !hasSession)) {
+  // If no session exists yet, anyone can open `/lockstep lobby` or `/lockstep dev-test` and become Host.
+  if (!canManage && !((sub === 'lobby' || sub === 'dev-test') && !hasSession)) {
     await interaction.reply({
       content: '⛔ Hanya **Host Lobby** atau admin server (`Manage Channels`/`Manage Guild`) yang bisa memakai perintah ini.',
       flags: MessageFlags.Ephemeral
@@ -174,5 +202,48 @@ export async function handleLockstepControlCommand(
   if (sub === 'sync-vc') {
     await controller.syncLobbyFromVoice(interaction.guild);
     await interaction.editReply('Daftar pemain Lobby sudah disinkronkan dengan anggota VC saat ini.');
+    return;
+  }
+
+  if (sub === 'dev-test') {
+    const existing = controller.getSession(interaction.guild.id);
+    if (!existing || existing.state.phase !== 'LOBBY') {
+      await controller.openOrResetLobby(interaction.guild);
+    }
+    const rawPlayers = interaction.options.getInteger('players');
+    const targetTotalPlayers =
+      rawPlayers === 4 || rawPlayers === 6 || rawPlayers === 8 || rawPlayers === 10
+        ? rawPlayers
+        : undefined;
+    const rawRole = interaction.options.getString('role');
+    const humanRoleOverride =
+      rawRole === 'random' || rawRole === 'civilian' || rawRole === 'devil'
+        ? (rawRole as DevTestRoleOverride)
+        : undefined;
+
+    const displayName =
+      interaction.member && 'displayName' in interaction.member && typeof interaction.member.displayName === 'string'
+        ? interaction.member.displayName
+        : interaction.user.username;
+
+    await controller.configureDevTest(
+      interaction.guild,
+      {
+        enabled: true,
+        ...(targetTotalPlayers !== undefined ? { targetTotalPlayers } : {}),
+        ...(humanRoleOverride !== undefined ? { humanRoleOverride } : {})
+      },
+      { id: interaction.user.id, displayName }
+    );
+
+    const updated = controller.getSession(interaction.guild.id);
+    const total = updated?.devTest.targetTotalPlayers ?? 6;
+    const roleText = updated?.devTest.humanRoleOverride ?? 'random';
+    await interaction.editReply(
+      `🧪 **Mode Dev Test aktif** di <#${binding.dashboardChannelId}>!\n` +
+        `• Target kursi: **${total} pemain** (kursi kosong diisi Bot AI)\n` +
+        `• Override peran manusia: **${roleText}**\n` +
+        `• Timer otomatis dimatikan — gunakan tombol **⏭️ Next Phase** di papan kontrol.`
+    );
   }
 }

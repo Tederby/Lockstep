@@ -27,8 +27,11 @@ Location-based abilities live on **8 interactive Room Gimmicks** (`src/config/gi
 
 1. **`LOBBY`**
    - Open mic in Voice Channel; joining VC auto-registers players as active (or toggle Spectator).
-   - **Host Lobby (`👑`):** First active player is Host (auto-handoff if Host leaves VC or toggles Spectator). Active lobby players can run **`Vote Ganti Host`** (majority transfer) if the Host is AFK. Admins (`ManageChannels` / `ManageGuild`) can always override session controls.
-   - Configurable settings: Devil count (`1–3`), Roaming Steps per cycle (`3` or `4`), Step Timer (`15s` / `25s` / `40s`), Meeting Timer (`3m` / `5m`), Theme preset.
+   - **Host Lobby (`👑`):** First active human player is Host (auto-handoff if Host leaves VC or toggles Spectator; prefers human players over virtual Bot AI). Active lobby players can run **`Vote Ganti Host`** (majority transfer) if the Host is AFK. Admins (`ManageChannels` / `ManageGuild`) can always override session controls.
+   - Configurable settings via **`⚙️ Pengaturan Sesi`** (5-row dropdown panel): Devil count (`1–3`), Roaming Steps × Step Timer (`3–4` × `15s/25s/40s/60s`), Meeting/Vote Timer (`120s/180s/300s`), Task Ratio × High-Risk Tasks (`40%/50%/60%` × `1/2/3`), and combined Theme + **Peta Pengamat** (`lockstep_manor`, `ashen_ward` × `Mati` / `Arwah Saja` / `Arwah & Penonton`).
+   - **Peta Pengamat (Omniscient View):** Controlled by `spectatorMapMode` (`off` / `dead_only` / `all`, default `dead_only`). When permitted, eliminated players and/or spectators receive a pre-rendered Diegetic God-View WebP showing all alive players' end-of-step PFPs tinted by faction (crimson Devil vs. verdigris Tahanan), Devil-only routes, all corpses (discovered & hidden), High-Risk Tasks, Blackout sectors, and a concise ephemeral step summary. Alive active players can never view it.
+   - **Dev Test Mode (`🧪 Dev Test` / `/lockstep dev-test`):** Supports solo or small-group testing (1–4+ humans) by filling remaining seats with deterministic heuristic Bot AI (`4/6/8/10` total players), optional human role override (`Acak`, `Tahanan`/`Pasien`, `Devil`), disabled auto-timers, and a Host/Admin **`⏭️ Next Phase`** button to step manually through every phase.
+   - **Panduan Gimmick (`📖 Panduan Gimmick`):** Ephemeral quick-reference listing all 8 interactive Room Gimmicks, accessible from Lobby and active match phases.
 2. **`BRIEFING_MEETING` (Cycle 1 Opening Discussion)**
    - Alive players unmuted in `Ruang Sidang`; public Event Card announces total active & high-risk task counts (**never** locations).
    - Ends when all alive players click **`Selesai Rapat`** or the briefing timer expires.

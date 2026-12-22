@@ -132,6 +132,7 @@ async function runVisualHarness(): Promise<void> {
     { filename: 'public.webp', buf: cache.getPublicMap(), limit: MAX_RECOMMENDED_BUFFER_BYTES },
     { filename: 'good_player.webp', buf: cache.getPlayerMap('good1'), limit: MAX_RECOMMENDED_BUFFER_BYTES },
     { filename: 'devil_cheatsheet.webp', buf: cache.getPlayerMap('devil1'), limit: MAX_RECOMMENDED_BUFFER_BYTES },
+    { filename: 'spectator_godview.webp', buf: cache.getSpectatorMap(), limit: MAX_RECOMMENDED_BUFFER_BYTES },
     { filename: 'event_briefing.webp', buf: briefingBuf, limit: MAX_EVENT_CARD_BYTES },
     { filename: 'event_corpse.webp', buf: corpseBuf, limit: MAX_EVENT_CARD_BYTES },
     { filename: 'event_verdict.webp', buf: verdictBuf, limit: MAX_EVENT_CARD_BYTES }

@@ -12,6 +12,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   voteResultDurationSeconds: 10,
   selectiveTaskRatio: 0.5,
   highRiskTaskCount: 2,
+  spectatorMapMode: 'dead_only',
   minPlayers: 4,
   maxPlayers: 10
 };

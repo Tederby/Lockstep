@@ -1,5 +1,23 @@
 # Lockstep — Changelog
 
+## 2026-12-22 — Omniscient Spectator / Arwah Map ("Peta Pengamat")
+- **Engine Config & Access Guard (`src/engine/types.ts`, `src/config/defaults.ts`, `src/engine/gameState.ts`):** Added `SpectatorMapMode` (`'off' | 'dead_only' | 'all'`, default `'dead_only'`) to `GameConfig` and pure `canViewSpectatorMap(state, userId)` helper blocking alive active players in all modes.
+- **Omniscient Renderer & RAM Pre-Render (`src/renderer/mapRenderer.ts`, `src/renderer/cache.ts`, `src/renderer/testRender.ts`):** Added `renderSpectatorOmniscientMap()` (`pfp_verdigris` legend swatch, all alive end-of-step PFPs tinted crimson Devil vs. verdigris Tahanan, Devil-only routes to avoid clutter, discovered & hidden corpses, High-Risk Task washes, and Blackout sectors), cached once per step as `RoundRenderCache.spectatorBuffer`.
+- **Discord Settings & Ephemeral Summary (`src/discord/dashboardManager.ts`, `src/discord/interactions.ts`):** Replaced Lobby Row 5 select with `CFG_SELECT_THEME_SPECTATOR` (theme + `Peta Pengamat` in 1 click, keeping 5 ActionRows max), displayed active mode in Lobby embed, and upgraded `VIEW_PERSONAL_MAP` for eligible dead/spectators to serve `getSpectatorMap()` with a concise ephemeral step summary (alive Devils, kills/aborted kills, hidden corpses, completed tasks, gimmicks/TKP).
+- **Verification & Tests:** Extended `tests/engine/gameState.test.ts`, `tests/renderer/mapRenderer.test.ts`, and `tests/discord/interactions.test.ts`. `npm run typecheck`, `npm run build`, `npm test` (**9 suites, 33/33 passing**), and `npm run test:render` (`spectator_godview.webp` **87.2 KB**) all passed and visually verified.
+
+## 2026-12-22 — Dropdown Lobby Config, Dev Test Mode (Bot AI + Next Phase), PFP Collision Fix & UX Refinements
+- **Pure Engine Bot AI & Role Overrides (`src/engine/types.ts`, `src/engine/gameState.ts`, `src/engine/botAi.ts`, `src/engine/index.ts`):**
+  - Added optional `isBotAi` flag on `PlayerState`, `roleOverrides` support in `startGame` (capped safely to `maxAllowedEvil`), and human-first `resolveValidHostId` priority.
+  - Added deterministic `botAi.ts` (`SeededRng`): `generateBotStepIntents` (Good task prioritization, Devil Step-1 `ambush` / Step-2+ `stalk` or TKP/Insinerator tamper), `generateBotVotes` (suspect voting; Devil bots never vote fellow Devils), and `getBotBriefingReadyIds`.
+- **Renderer PFP Collision Fix (`src/renderer/baseMap.ts`, `src/renderer/mapRenderer.ts`):**
+  - Added `LabelPlacer.placeCircleAvoidingBoxes()` and applied it to explicit PFPs, implicit silhouettes, teammate PFPs, and witness PFPs (without double-reserving), resolving the `Fajar` vs. `R. Tanah` overlap on `devil_cheatsheet.webp`.
+- **Dropdown Lobby Settings, Dev Test Mode & UX (`src/config/themes.ts`, `src/discord/`):**
+  - Replaced cycle Lobby config buttons with Host-gated **`⚙️ Pengaturan Sesi`** opening a 5-row ephemeral dropdown panel (`devilCount`, combined `step×dur`, `meetingDuration`, combined `taskRatio×highRisk`, `theme`).
+  - Added **`🧪 Dev Test`** mode (`/lockstep dev-test [players] [role]` and Lobby button) filling empty seats with heuristic Bot AI, disabling all automatic `setTimeout` timers, preserving manual control via **`⏭️ Next Phase`**, skipping `isBotAi` in avatar prefetch and thread `members.add()`, and creating `Ruang Gelap` whenever total Devils `>= 2`.
+  - Added **`📖 Panduan Gimmick`** ephemeral guide for all 8 room gimmicks, synced chosen destination display inside **`⚡ Aksi Khusus`**, and added missing-target warning when Devil selects `Buru Target` (`stalk`) without choosing a player.
+- **Verification & Tests:** Added `tests/engine/botAi.test.ts` and expanded `tests/discord/gameController.test.ts` and `tests/discord/interactions.test.ts`. `npm run typecheck`, `npm run build`, `npm test` (**9 suites, 31/31 passing**), and `npm run test:render` (`public.webp` 78.8 KB, `good_player.webp` 81.5 KB, `devil_cheatsheet.webp` 85.1 KB, event cards 18.1–20.7 KB) all passing and visually verified.
+
 ## 2026-12-22 — 5-Layer Folio Z-Order, Full-Room Washes, 2F/B1F Swap, Dashed Stair Links & Legend Bar
 - **Room Geometry & Clean Text (`src/engine/types.ts`, `src/config/map.json`, `src/discord/interactions.ts`):** Added wall-measured `roomBounds` and `roomPolygon` (including pentagonal `Sunroom` and L-shaped `R. Rekreasi`) for all 24 selectable rooms (trimmed `ext_front_yard`), and removed tick (`tN`) stamps from ephemeral sighting/witness logs.
 - **Renderer Refinement (`src/renderer/baseMap.ts`, `src/renderer/mapRenderer.ts`):**

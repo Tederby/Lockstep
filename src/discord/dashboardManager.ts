@@ -18,6 +18,7 @@ import { getActivePlayers, getAlivePlayers } from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
 import type { GameState, MapDefinition } from '../engine/types.js';
 import type { RoundRenderCache } from '../renderer/cache.js';
+import type { DevTestSettings } from './gameController.js';
 import type { GuildStore } from './guildStore.js';
 
 export const CUSTOM_IDS = {
@@ -25,11 +26,18 @@ export const CUSTOM_IDS = {
   START_GAME: 'ls:start',
   TOGGLE_SPECTATOR: 'ls:toggle_spec',
   VOTE_TRANSFER_HOST: 'ls:vote_host',
-  CFG_EVIL_COUNT: 'ls:cfg_evil',
-  CFG_ROAM_STEPS: 'ls:cfg_roam_steps',
-  CFG_STEP_DURATION: 'ls:cfg_step_dur',
-  CFG_MEETING_DURATION: 'ls:cfg_meet_dur',
-  CFG_THEME: 'ls:cfg_theme',
+  LOBBY_SETTINGS: 'ls:lobby_settings',
+  CFG_SELECT_EVIL: 'ls:cfg_sel_evil',
+  CFG_SELECT_ROAMING: 'ls:cfg_sel_roam',
+  CFG_SELECT_MEETING: 'ls:cfg_sel_meet',
+  CFG_SELECT_TASKS: 'ls:cfg_sel_tasks',
+  CFG_SELECT_THEME_SPECTATOR: 'ls:cfg_sel_theme_spec',
+  DEV_TEST_PANEL: 'ls:dev_test',
+  DEV_TEST_TOGGLE: 'ls:dev_toggle',
+  DEV_TEST_PLAYERS: 'ls:dev_players',
+  DEV_TEST_ROLE: 'ls:dev_role',
+  DEV_NEXT_PHASE: 'ls:dev_next_phase',
+  GIMMICK_GUIDE: 'ls:gimmick_guide',
   RESET_LOBBY: 'ls:reset_lobby',
   // Briefing & Persistent
   BRIEFING_READY: 'ls:briefing_ready',
@@ -57,6 +65,7 @@ export interface DashboardRenderPayload {
   voiceChannelId: string;
   muteFailures?: string[];
   disconnectedPlayerIds?: ReadonlySet<string>;
+  devTest?: DevTestSettings;
 }
 
 /**
@@ -90,7 +99,8 @@ export class DashboardManager {
       phaseEndsAtUnix,
       voiceChannelId,
       muteFailures = [],
-      disconnectedPlayerIds = new Set<string>()
+      disconnectedPlayerIds = new Set<string>(),
+      devTest
     } = payload;
 
     const theme = getTheme(state.config.themeId);
@@ -100,7 +110,8 @@ export class DashboardManager {
     const spectators = state.playerOrder.map((id) => state.players[id]!).filter((p) => p.spectator);
     const files: AttachmentBuilder[] = [];
     const embed = new EmbedBuilder().setFooter({ text: `${theme.title} • ${theme.subtitle}` });
-    const timerLine = phaseEndsAtUnix ? `⏳ Berakhir <t:${phaseEndsAtUnix}:R>` : '';
+    const timerLine = phaseEndsAtUnix && !devTest?.enabled ? `⏳ Berakhir <t:${phaseEndsAtUnix}:R>` : '';
+    const formatBotTag = (isBotAi?: boolean): string => (isBotAi ? '🤖 ' : '');
 
     // 1. LOBBY
     if (state.phase === 'LOBBY') {
@@ -111,13 +122,30 @@ export class DashboardManager {
           ? `\n🔁 Vote ganti Host berjalan: **${transferVotesCount}/${Math.floor(activePlayers.length / 2) + 1}**`
           : '';
 
+      const devTestRoleLabel =
+        devTest?.humanRoleOverride === 'devil'
+          ? 'Devil'
+          : devTest?.humanRoleOverride === 'civilian'
+            ? theme.factions.GOOD.name
+            : 'Acak';
+      const devTestLine = devTest?.enabled
+        ? `\n🧪 Mode Dev Test: **AKTIF** (Target ${devTest.targetTotalPlayers}p • Peran manusia: **${devTestRoleLabel}** • Timer mati)`
+        : '';
+
+      const spectatorModeLabel =
+        state.config.spectatorMapMode === 'all'
+          ? 'Arwah & Penonton'
+          : state.config.spectatorMapMode === 'dead_only'
+            ? 'Arwah Saja'
+            : 'Mati (Denah Publik)';
+
       embed
         .setColor(0x8c622b)
         .setTitle(`🏛️ ${theme.ui.dashboardTitle} — LOBBY`)
         .setDescription(
           `${theme.ui.lobbyWaiting}\n` +
             `🎙️ Voice Arena: <#${voiceChannelId}>\n` +
-            `👑 Host Lobby: **${hostName}**${transferLine}\n` +
+            `👑 Host Lobby: **${hostName}**${transferLine}${devTestLine}\n` +
             `👥 Pemain Siap: **${activePlayers.length}/${state.config.maxPlayers}** (Min. ${state.config.minPlayers})`
         )
         .addFields(
@@ -126,7 +154,10 @@ export class DashboardManager {
             value:
               activePlayers.length > 0
                 ? activePlayers
-                    .map((p, i) => `${i + 1}. ${p.id === state.hostId ? '👑 ' : ''}**${p.displayName}**`)
+                    .map(
+                      (p, i) =>
+                        `${i + 1}. ${p.id === state.hostId ? '👑 ' : ''}${formatBotTag(p.isBotAi)}**${p.displayName}**`
+                    )
                     .join('\n')
                 : '_Belum ada pemain di VC._',
             inline: true
@@ -143,6 +174,7 @@ export class DashboardManager {
               `• Langkah Roaming: **${state.config.roamingStepsPerCycle} step × ${state.config.roamingStepDurationSeconds}d**`,
               `• Durasi Rapat Awal / Voting: **${state.config.briefingDurationSeconds}d / ${state.config.discussionVoteDurationSeconds}d**`,
               `• Rasio Tugas: **${Math.round(state.config.selectiveTaskRatio * 100)}%** (${state.config.highRiskTaskCount} Risiko Tinggi)`,
+              `• Peta Pengamat: **${spectatorModeLabel}**`,
               `• Tema: **${theme.title}**`
             ].join('\n')
           }
@@ -155,37 +187,33 @@ export class DashboardManager {
           .setStyle(ButtonStyle.Success)
           .setDisabled(activePlayers.length < state.config.minPlayers),
         new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.LOBBY_SETTINGS)
+          .setLabel(`⚙️ ${theme.ui.buttons.sessionSettings}`)
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.DEV_TEST_PANEL)
+          .setLabel(
+            devTest?.enabled
+              ? `🧪 ${theme.ui.buttons.devTest}: ON (${devTest.targetTotalPlayers}p)`
+              : `🧪 ${theme.ui.buttons.devTest}`
+          )
+          .setStyle(devTest?.enabled ? ButtonStyle.Success : ButtonStyle.Secondary),
+        new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.TOGGLE_SPECTATOR)
           .setLabel(theme.ui.buttons.toggleSpectator)
-          .setStyle(ButtonStyle.Secondary),
+          .setStyle(ButtonStyle.Secondary)
+      );
+
+      const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.VOTE_TRANSFER_HOST)
           .setLabel(theme.ui.buttons.voteTransferHost)
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(activePlayers.length < 2),
         new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.CFG_EVIL_COUNT)
-          .setLabel(`${theme.factions.EVIL.name}: ${state.config.evilCount}`)
+          .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
+          .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
           .setStyle(ButtonStyle.Secondary)
-      );
-
-      const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.CFG_ROAM_STEPS)
-          .setLabel(`Step: ${state.config.roamingStepsPerCycle}`)
-          .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.CFG_STEP_DURATION)
-          .setLabel(`Timer Step: ${state.config.roamingStepDurationSeconds}d`)
-          .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.CFG_MEETING_DURATION)
-          .setLabel(`Rapat: ${Math.round(state.config.briefingDurationSeconds / 60)}m`)
-          .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.CFG_THEME)
-          .setLabel('Ganti Tema')
-          .setStyle(ButtonStyle.Primary)
       );
 
       return { embeds: [embed], components: [row1, row2], files };
@@ -231,6 +259,11 @@ export class DashboardManager {
 
     // Shared warnings
     const descLines: string[] = [];
+    if (devTest?.enabled) {
+      descLines.push(
+        `🧪 **Mode Dev Test Aktif** — Timer otomatis dimatikan. Tekan **⏭️ ${theme.ui.buttons.nextPhase}** untuk lanjut.`
+      );
+    }
     if (timerLine) descLines.push(timerLine);
     if (muteFailures.length > 0) {
       descLines.push(
@@ -266,7 +299,7 @@ export class DashboardManager {
             .map((p) => {
               const ready = state.readyToRoamIds.includes(p.id) ? '✅' : '⏳';
               const dc = disconnectedPlayerIds.has(p.id) ? ' 🔌' : '';
-              return `${ready} **${p.displayName}**${dc}`;
+              return `${ready} ${formatBotTag(p.isBotAi)}**${p.displayName}**${dc}`;
             })
             .join('\n')
         });
@@ -283,8 +316,20 @@ export class DashboardManager {
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.SPECIAL_ACTION)
           .setLabel(theme.ui.buttons.specialAction)
-          .setStyle(ButtonStyle.Primary)
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
+          .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
+          .setStyle(ButtonStyle.Secondary)
       );
+      if (devTest?.enabled) {
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(CUSTOM_IDS.DEV_NEXT_PHASE)
+            .setLabel(`⏭️ ${theme.ui.buttons.nextPhase}`)
+            .setStyle(ButtonStyle.Primary)
+        );
+      }
 
       return { embeds: [embed], components: [row], files };
     }
@@ -326,7 +371,7 @@ export class DashboardManager {
             .map((p) => {
               const mark = state.stepIntents[p.id] ? '✅' : '⏳';
               const dc = disconnectedPlayerIds.has(p.id) ? ' 🔌' : '';
-              return `${mark} **${p.displayName}**${dc}`;
+              return `${mark} ${formatBotTag(p.isBotAi)}**${p.displayName}**${dc}`;
             })
             .join('\n'),
           inline: true
@@ -371,8 +416,20 @@ export class DashboardManager {
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.CHECK_ROLE)
           .setLabel(theme.ui.buttons.checkRole)
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
+          .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
           .setStyle(ButtonStyle.Secondary)
       );
+      if (devTest?.enabled) {
+        btnRow.addComponents(
+          new ButtonBuilder()
+            .setCustomId(CUSTOM_IDS.DEV_NEXT_PHASE)
+            .setLabel(`⏭️ ${theme.ui.buttons.nextPhase}`)
+            .setStyle(ButtonStyle.Primary)
+        );
+      }
       components.push(btnRow);
 
       return { embeds: [embed], components, files };
@@ -415,8 +472,20 @@ export class DashboardManager {
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.CHECK_ROLE)
           .setLabel(theme.ui.buttons.checkRole)
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
+          .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
           .setStyle(ButtonStyle.Secondary)
       );
+      if (devTest?.enabled) {
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(CUSTOM_IDS.DEV_NEXT_PHASE)
+            .setLabel(`⏭️ ${theme.ui.buttons.nextPhase}`)
+            .setStyle(ButtonStyle.Primary)
+        );
+      }
 
       return { embeds: [embed], components: [row], files };
     }
@@ -470,14 +539,14 @@ export class DashboardManager {
       .map((p) => {
         const voted = state.phase === 'DISCUSSION_VOTE' && state.votes[p.id] ? '🗳️' : '•';
         const dc = disconnectedPlayerIds.has(p.id) ? ' 🔌' : '';
-        return `${voted} **${p.displayName}**${dc}`;
+        return `${voted} ${formatBotTag(p.isBotAi)}**${p.displayName}**${dc}`;
       })
       .join('\n');
 
     const deadPlayers = activePlayers.filter((p) => !p.alive);
     const deadList =
       deadPlayers.length > 0
-        ? deadPlayers.map((p) => `💀 ~~${p.displayName}~~ (S${p.deathCycle ?? '?'})`).join('\n')
+        ? deadPlayers.map((p) => `💀 ${formatBotTag(p.isBotAi)}~~${p.displayName}~~ (S${p.deathCycle ?? '?'})`).join('\n')
         : '_Belum ada_';
 
     embed
@@ -507,8 +576,20 @@ export class DashboardManager {
         .setCustomId(CUSTOM_IDS.VOTE_PANEL)
         .setLabel(theme.ui.buttons.vote)
         .setStyle(ButtonStyle.Danger)
-        .setDisabled(state.phase !== 'DISCUSSION_VOTE')
+        .setDisabled(state.phase !== 'DISCUSSION_VOTE'),
+      new ButtonBuilder()
+        .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
+        .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
+        .setStyle(ButtonStyle.Secondary)
     );
+    if (devTest?.enabled) {
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.DEV_NEXT_PHASE)
+          .setLabel(`⏭️ ${theme.ui.buttons.nextPhase}`)
+          .setStyle(ButtonStyle.Primary)
+      );
+    }
 
     return { embeds: [embed], components: [row], files };
   }

@@ -7,9 +7,11 @@ import type {
   MapEdge,
   MapNode,
   PersonalSighting,
+  PlayerState,
   PlayerTickPath,
   PublicStepIntel,
-  SightingSource
+  SightingSource,
+  StepSimulationResult
 } from '../engine/types.js';
 import { canonicalEdgeKey, getNodeMap } from '../engine/graph.js';
 import {
@@ -550,15 +552,19 @@ function drawExplicitPfpClue(
   avatar: Image | undefined,
   radius: number,
   placer: LabelPlacer,
-  ringColor: string = INK.crimson
-): void {
-  placer.reserveCircle(x, y, radius + 2);
+  ringColor: string = INK.crimson,
+  alreadyPlaced = false
+): { x: number; y: number } {
+  const placed = alreadyPlaced ? { x, y } : placer.placeCircleAvoidingBoxes(x, y, radius, 2);
+  const px = placed.x;
+  const py = placed.y;
+
   ctx.save();
   ctx.shadowColor = 'rgba(28, 22, 18, 0.42)';
   ctx.shadowBlur = 5;
   ctx.shadowOffsetY = 2;
   ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.arc(px, py, radius, 0, Math.PI * 2);
   ctx.fillStyle = INK.parchmentLight;
   ctx.fill();
   ctx.shadowBlur = 0;
@@ -566,38 +572,40 @@ function drawExplicitPfpClue(
 
   ctx.save();
   ctx.beginPath();
-  ctx.arc(x, y, radius - 1.5, 0, Math.PI * 2);
+  ctx.arc(px, py, radius - 1.5, 0, Math.PI * 2);
   ctx.clip();
   if (avatar) {
-    ctx.drawImage(avatar, x - radius, y - radius, radius * 2, radius * 2);
+    ctx.drawImage(avatar, px - radius, py - radius, radius * 2, radius * 2);
     ctx.fillStyle = 'rgba(120, 96, 72, 0.20)';
-    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    ctx.fillRect(px - radius, py - radius, radius * 2, radius * 2);
   } else {
     ctx.fillStyle = '#d4c8ba';
-    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    ctx.fillRect(px - radius, py - radius, radius * 2, radius * 2);
     const initial = (displayName.trim()[0] ?? '?').toUpperCase();
     ctx.fillStyle = '#332721';
     ctx.font = `bold ${Math.round(radius * 1.1)}px Georgia, "Times New Roman", serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(initial, x, y + 1);
+    ctx.fillText(initial, px, py + 1);
   }
   ctx.restore();
 
   ctx.strokeStyle = ringColor;
   ctx.lineWidth = 2.4;
   ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.arc(px, py, radius, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
 
   const fSize = radius >= 14 ? 11.5 : 9.5;
-  drawDiegeticText(ctx, displayName, x, y + radius + 10, {
+  drawDiegeticText(ctx, displayName, px, py + radius + 10, {
     font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
     color: INK.charcoal,
     placer,
     fontSizeHint: fSize
   });
+
+  return placed;
 }
 
 function drawBlankSilhouetteCircle(
@@ -645,17 +653,17 @@ function drawImplicitSilhouetteClue(
   y: number,
   sighting: PersonalSighting,
   radius: number,
-  placer: LabelPlacer
+  placer: LabelPlacer,
+  alreadyPlaced = false
 ): void {
   const isCount = sighting.clueTier === 'implicit_count';
   const count = isCount ? (sighting.count ?? 1) : 1;
   const visibleIcons = isCount ? Math.min(3, Math.max(1, count)) : 1;
   const step = Math.round(radius * 0.72);
-  const startX = x - ((visibleIcons - 1) * step) / 2;
-
-  for (let i = 0; i < visibleIcons; i++) {
-    placer.reserveCircle(startX + i * step, y, radius + 2);
-  }
+  const clusterHalfW = radius + ((visibleIcons - 1) * step) / 2;
+  const placed = alreadyPlaced ? { x, y } : placer.placeCircleAvoidingBoxes(x, y, clusterHalfW, 2);
+  const startX = placed.x - ((visibleIcons - 1) * step) / 2;
+  const py = placed.y;
 
   if (sighting.source === 'wall_audio') {
     ctx.save();
@@ -665,10 +673,10 @@ function drawImplicitSilhouetteClue(
     ctx.lineWidth = 1.4;
     for (const rOff of [5, 10]) {
       ctx.beginPath();
-      ctx.arc(x, y, radius + rOff, -0.55, 0.55);
+      ctx.arc(placed.x, py, radius + rOff, -0.55, 0.55);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(x, y, radius + rOff, Math.PI - 0.55, Math.PI + 0.55);
+      ctx.arc(placed.x, py, radius + rOff, Math.PI - 0.55, Math.PI + 0.55);
       ctx.stroke();
     }
     ctx.restore();
@@ -676,12 +684,12 @@ function drawImplicitSilhouetteClue(
 
   const borderColor = isCount ? INK.brassDark : INK.sepia;
   for (let i = 0; i < visibleIcons; i++) {
-    drawBlankSilhouetteCircle(ctx, startX + i * step, y, radius, borderColor);
+    drawBlankSilhouetteCircle(ctx, startX + i * step, py, radius, borderColor);
   }
 
   const tag = isCount ? `×${count}` : '?';
   const fSize = radius >= 14 ? 11.5 : 9.5;
-  drawDiegeticText(ctx, tag, x, y + radius + 10, {
+  drawDiegeticText(ctx, tag, placed.x, py + radius + 10, {
     font: `italic bold ${fSize}px Georgia, "Times New Roman", serif`,
     color: borderColor,
     placer,
@@ -719,6 +727,7 @@ type LegendItemKind =
   | 'pfp_red'
   | 'pfp_brass'
   | 'pfp_sepia'
+  | 'pfp_verdigris'
   | 'sil_question'
   | 'sil_count'
   | 'swatch_brass'
@@ -809,8 +818,20 @@ function drawDiegeticLegendBar(ctx: SKRSContext2D, items: readonly LegendItem[])
       ctx.lineTo(cursorX + iconW - 1, centerY);
       ctx.stroke();
       ctx.setLineDash([]);
-    } else if (item.kind === 'pfp_red' || item.kind === 'pfp_brass' || item.kind === 'pfp_sepia') {
-      const col = item.kind === 'pfp_red' ? INK.waxRed : item.kind === 'pfp_brass' ? INK.brassDark : INK.sepia;
+    } else if (
+      item.kind === 'pfp_red' ||
+      item.kind === 'pfp_brass' ||
+      item.kind === 'pfp_sepia' ||
+      item.kind === 'pfp_verdigris'
+    ) {
+      const col =
+        item.kind === 'pfp_red'
+          ? INK.waxRed
+          : item.kind === 'pfp_brass'
+            ? INK.brassDark
+            : item.kind === 'pfp_verdigris'
+              ? INK.verdigris
+              : INK.sepia;
       ctx.fillStyle = '#d4c8ba';
       ctx.strokeStyle = col;
       ctx.lineWidth = 2.2;
@@ -929,10 +950,11 @@ function drawSightingsOnFolio(
     const is1F = coords.scale >= 0.9;
     const radius = is1F ? 15 : 12;
     const offsetX = idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (radius * 4.4 * Math.ceil(idx / 2));
-    const px = coords.x + offsetX;
-    const py = coords.y - (is1F ? 16 : 12);
-    placer.reserveCircle(px, py, radius + 3);
-    resolved.push({ sighting, px, py, radius });
+    const rawPx = coords.x + offsetX;
+    const rawPy = coords.y - (is1F ? 16 : 12);
+    const effRadius = sighting.clueTier === 'explicit' && sighting.otherPlayerId ? radius : radius - 1;
+    const placed = placer.placeCircleAvoidingBoxes(rawPx, rawPy, effRadius, 2);
+    resolved.push({ sighting, px: placed.x, py: placed.y, radius });
   }
 
   for (const { sighting, px, py, radius } of resolved) {
@@ -945,10 +967,11 @@ function drawSightingsOnFolio(
         avatarCache?.get(sighting.otherPlayerId),
         radius,
         placer,
-        INK.crimson
+        INK.crimson,
+        true
       );
     } else {
-      drawImplicitSilhouetteClue(ctx, px, py, sighting, radius - 1, placer);
+      drawImplicitSilhouetteClue(ctx, px, py, sighting, radius - 1, placer, true);
     }
   }
 }
@@ -1231,7 +1254,7 @@ export async function renderEvilTacticalMap(
     witness: DevilStepIntel['witnessAlerts'][number];
     px: number;
     py: number;
-    radius: number;
+    effRadius: number;
   }> = [];
   for (const witness of intel.witnessAlerts) {
     const coords = resolveSightingFolioCoords(map, nodeMap, edgeLookup, witness.source, witness.nodeId, witness.edge);
@@ -1241,48 +1264,57 @@ export async function renderEvilTacticalMap(
     stackCounts.set(key, idx + 1);
     const is1F = coords.scale >= 0.9;
     const radius = is1F ? 15 : 12;
-    const px = coords.x + (idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (radius * 4.4 * Math.ceil(idx / 2)));
-    const py = coords.y - (is1F ? 16 : 12);
-    placer.reserveCircle(px, py, radius + 3);
-    resolved.push({ witness, px, py, radius });
+    const effRadius =
+      witness.clueTier === 'explicit'
+        ? radius
+        : witness.clueTier === 'implicit_count'
+          ? radius - 1
+          : radius - 2;
+    const rawPx = coords.x + (idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (radius * 4.4 * Math.ceil(idx / 2)));
+    const rawPy = coords.y - (is1F ? 16 : 12);
+    const placed = placer.placeCircleAvoidingBoxes(rawPx, rawPy, effRadius, 2);
+    resolved.push({ witness, px: placed.x, py: placed.y, effRadius });
   }
 
-  for (const { witness, px, py, radius } of resolved) {
+  for (const { witness, px, py, effRadius } of resolved) {
     if (witness.clueTier === 'explicit') {
-      drawInkWashHalo(ctx, px, py, radius * 2.4, [185, 28, 28], 0.42);
+      drawInkWashHalo(ctx, px, py, effRadius * 2.4, [185, 28, 28], 0.42);
       drawExplicitPfpClue(
         ctx,
         px,
         py,
         witness.witnessDisplayName,
         options.avatarCache?.get(witness.witnessPlayerId),
-        radius,
+        effRadius,
         placer,
-        INK.waxRed
+        INK.waxRed,
+        true
       );
     } else if (witness.clueTier === 'implicit_count') {
-      drawInkWashHalo(ctx, px, py, radius * 1.9, [148, 107, 53], 0.30);
+      drawInkWashHalo(ctx, px, py, effRadius * 1.9, [148, 107, 53], 0.30);
       drawExplicitPfpClue(
         ctx,
         px,
         py,
         witness.witnessDisplayName,
         options.avatarCache?.get(witness.witnessPlayerId),
-        radius - 1,
+        effRadius,
         placer,
-        INK.brassDark
+        INK.brassDark,
+        true
       );
     } else {
-      drawInkWashHalo(ctx, px, py, radius * 1.6, [92, 75, 59], 0.24);
+      drawInkWashHalo(ctx, px, py, effRadius * 1.6, [92, 75, 59], 0.24);
       drawExplicitPfpClue(
         ctx,
         px,
         py,
         witness.witnessDisplayName,
         options.avatarCache?.get(witness.witnessPlayerId),
-        radius - 2,
+        effRadius,
         placer,
-        INK.sepia
+        INK.sepia,
+        true
       );
     }
   }
@@ -1298,6 +1330,176 @@ export async function renderEvilTacticalMap(
     { kind: 'pfp_sepia', label: 'Dengar' },
     { kind: 'swatch_brass', label: 'Tugas Tinggi' },
     { kind: 'swatch_verdigris', label: 'Alibi Aman' }
+  ]);
+
+  return encodeCanvas(canvas, options.format ?? 'webp');
+}
+
+/**
+ * Omniscient Spectator / Arwah Folio ("Peta Pengamat")
+ * Shows ALL alive players' end-of-step PFPs tinted by faction (crimson Devil vs. verdigris Tahanan),
+ * routes ONLY for Devils (to prevent visual clutter with 8–10 players), all corpses (discovered & hidden),
+ * High-Risk Task rooms, and Blackout sectors.
+ */
+export async function renderSpectatorOmniscientMap(
+  map: MapDefinition,
+  simulation: StepSimulationResult,
+  players: Record<string, PlayerState>,
+  options: RenderMapOptions = {}
+): Promise<Buffer> {
+  const { canvas, placer } = await createDiegeticFolioCanvas(map, options);
+  const ctx = canvas.getContext('2d');
+  const nodeMap = getNodeMap(map);
+  const edgeLookup = buildEdgeLookup(map);
+
+  const activePlayers = Object.values(players).filter((p) => !p.spectator);
+  const aliveCount = activePlayers.filter((p) => p.alive).length;
+  const deadCount = activePlayers.filter((p) => !p.alive).length;
+
+  const leftTitle = simulation.isForcedReturn
+    ? `Peta Pengamat — S${simulation.cycle}·Kembali ke Sidang`
+    : `Peta Pengamat — S${simulation.cycle}·L${simulation.step}`;
+
+  drawFolioMarginHeader(
+    ctx,
+    leftTitle,
+    `Hidup: ${aliveCount} · Gugur: ${deadCount} · Kill: ${simulation.kills.length}`
+  );
+
+  // Layer 1: Full-room washes
+  const sampleDevilIntel = Object.values(simulation.devilIntelByPlayer)[0];
+  const highRiskRoomIds = sampleDevilIntel?.highRiskTaskRoomIds ?? [];
+
+  for (const roomId of highRiskRoomIds) {
+    const node = nodeMap.get(roomId);
+    if (!node) continue;
+    drawRoomWashOverlay(ctx, map, node, {
+      fillColor: INK.brass,
+      alpha: 0.28,
+      strokeColor: INK.brassDark,
+      strokeAlpha: 0.62,
+      dashed: true
+    });
+  }
+
+  for (const nodeId of simulation.blackoutNodeIdsAfter) {
+    const node = nodeMap.get(nodeId);
+    if (!node) continue;
+    drawRoomWashOverlay(ctx, map, node, {
+      fillColor: INK.charcoalWash,
+      alpha: 0.26,
+      strokeColor: INK.charcoal,
+      strokeAlpha: 0.48,
+      hatch: true
+    });
+  }
+
+  for (const corpse of simulation.nextCorpses) {
+    const node = nodeMap.get(corpse.roomId);
+    if (!node) continue;
+    drawRoomWashOverlay(ctx, map, node, {
+      fillColor: INK.driedBlood,
+      alpha: corpse.discovered ? 0.26 : 0.18,
+      strokeColor: INK.waxRed,
+      strokeAlpha: corpse.discovered ? 0.62 : 0.46,
+      dashed: !corpse.discovered
+    });
+  }
+
+  // Layer 2: Base stair connectors + Devil-only routes + TKP × marks
+  drawBaseStairLinks(ctx, map);
+
+  const devilPaths = Object.values(simulation.pathsByPlayer).filter(
+    (path) => players[path.playerId]?.faction === 'EVIL'
+  );
+  devilPaths.forEach((path, idx) => {
+    const isPrimary = idx === 0;
+    drawDiegeticRoute(
+      ctx,
+      map,
+      path,
+      nodeMap,
+      edgeLookup,
+      isPrimary ? INK.crimson : INK.sepia,
+      isPrimary ? 3.4 : 2.4,
+      placer,
+      !isPrimary,
+      !isPrimary
+    );
+  });
+
+  for (const corpse of simulation.nextCorpses) {
+    const node = nodeMap.get(corpse.roomId);
+    if (!node) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    const s = pos.scale;
+    placer.reserveCircle(pos.x, pos.y, 14 * s);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = INK.waxRed;
+    ctx.globalAlpha = corpse.discovered ? 0.92 : 0.62;
+    ctx.lineWidth = Math.max(2.6, 4.2 * s);
+    ctx.lineCap = 'round';
+    const arm = 12 * s;
+    ctx.beginPath();
+    ctx.moveTo(pos.x - arm, pos.y - arm);
+    ctx.lineTo(pos.x + arm, pos.y + arm);
+    ctx.moveTo(pos.x + arm, pos.y - arm);
+    ctx.lineTo(pos.x - arm, pos.y + arm);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Layer 3: Room Names ABOVE washes & routes
+  drawRoomLabels(ctx, map, placer);
+
+  // Layer 4: All alive players' end-of-step PFPs TOPMOST
+  const stackCounts = new Map<string, number>();
+  for (const path of Object.values(simulation.pathsByPlayer)) {
+    if (path.diedAtEnd) continue;
+    const endNode = nodeMap.get(path.endRoomId);
+    const player = players[path.playerId];
+    if (!endNode || !player) continue;
+
+    const p = projectToFolio(map, endNode.floor, endNode.x, endNode.y);
+    const is1F = endNode.floor === '1F';
+    const radius = is1F ? 14 : 11;
+    const idx = stackCounts.get(path.endRoomId) ?? 0;
+    stackCounts.set(path.endRoomId, idx + 1);
+
+    const offsetX = idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (radius * 2.6 * Math.ceil(idx / 2));
+    const rawPx = p.x + offsetX;
+    const rawPy = p.y - (is1F ? 14 : 10);
+    const placed = placer.placeCircleAvoidingBoxes(rawPx, rawPy, radius, 2);
+
+    const isEvil = player.faction === 'EVIL';
+    if (isEvil) {
+      drawInkWashHalo(ctx, placed.x, placed.y, radius * 2.1, [185, 28, 28], 0.34);
+    }
+
+    drawExplicitPfpClue(
+      ctx,
+      placed.x,
+      placed.y,
+      player.displayName,
+      options.avatarCache?.get(player.id),
+      radius,
+      placer,
+      isEvil ? INK.waxRed : INK.verdigris,
+      true
+    );
+  }
+
+  drawDiegeticLegendBar(ctx, [
+    { kind: 'pfp_red', label: 'Devil' },
+    { kind: 'pfp_verdigris', label: 'Tahanan' },
+    { kind: 'route_crimson', label: 'Jejak Devil' },
+    { kind: 'route_sepia_dash', label: 'Devil 2+' },
+    { kind: 'stair_dash', label: 'Tangga' },
+    { kind: 'swatch_tkp', label: 'TKP / Mayat' },
+    { kind: 'swatch_brass', label: 'Tugas Tinggi' },
+    { kind: 'swatch_blackout', label: 'Blackout' }
   ]);
 
   return encodeCanvas(canvas, options.format ?? 'webp');

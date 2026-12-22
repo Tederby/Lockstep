@@ -200,4 +200,67 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
     expect(finalResult).not.toBeNull();
     expect((finalResult as unknown as GameResult).winnerFaction).toBe('GOOD');
   });
+
+  it('runs Dev Test mode manually with 1 human + 5 Bot AI, zero timers, and Ruang Gelap human-only member add', async () => {
+    vi.useFakeTimers();
+    const { controller, guild, threads } = createHarness(1);
+    await controller.openOrResetLobby(guild);
+    await controller.configureDevTest(
+      guild,
+      { enabled: true, targetTotalPlayers: 6, humanRoleOverride: 'devil' },
+      { id: 'u1', displayName: 'Player1' }
+    );
+    await controller.updateLobbySettings(guild, { evilCount: 2 });
+
+    const session = controller.getSession('g1')!;
+    expect(Object.keys(session.state.players)).toHaveLength(6);
+    expect(Object.values(session.state.players).filter((p) => p.isBotAi)).toHaveLength(5);
+    expect(session.state.hostId).toBe('u1');
+
+    const startRes = await controller.startMatch(guild);
+    expect(startRes.ok).toBe(true);
+    expect(session.state.phase).toBe('BRIEFING_MEETING');
+    expect(session.state.players['u1']?.role).toBe('devil');
+    expect(session.phaseTimer).toBeNull();
+    expect(threads.provisionForMatch).toHaveBeenCalledWith(
+      expect.anything(),
+      ['u1'],
+      expect.anything(),
+      2
+    );
+
+    vi.spyOn(session.renderCache, 'preRenderStep').mockImplementation(async () => {
+      (session.renderCache as unknown as { publicBuffer: Buffer }).publicBuffer = Buffer.from('webp');
+    });
+    vi.spyOn(session.renderCache, 'preRenderCorpseCard').mockImplementation(async () => undefined);
+    vi.spyOn(session.renderCache, 'preRenderVoteVerdictCard').mockImplementation(async () => undefined);
+
+    // BRIEFING -> ROAMING_STEP (manual only)
+    const r1 = await controller.advanceDevTestPhase(guild);
+    expect(r1.ok).toBe(true);
+    expect(session.state.phase).toBe('ROAMING_STEP');
+    expect(session.phaseTimer).toBeNull();
+
+    // ROAMING_STEP -> ROAMING_PAUSE (auto-generates bot intents)
+    await controller.advanceDevTestPhase(guild);
+    expect(session.state.phase).toBe('ROAMING_PAUSE');
+    expect(session.phaseTimer).toBeNull();
+
+    // Force final step so ROAMING_PAUSE -> DAY_REPORT
+    session.state.step = session.state.config.roamingStepsPerCycle;
+    await controller.advanceDevTestPhase(guild);
+    expect(session.state.phase).toBe('DAY_REPORT');
+    expect(session.phaseTimer).toBeNull();
+
+    // DAY_REPORT -> DISCUSSION_VOTE -> VOTE_RESULT -> Cycle 2 ROAMING_STEP
+    await controller.advanceDevTestPhase(guild);
+    expect(session.state.phase).toBe('DISCUSSION_VOTE');
+    await controller.advanceDevTestPhase(guild);
+    if ((session.state.phase as string) !== 'GAME_OVER') {
+      expect(session.state.phase).toBe('VOTE_RESULT');
+      await controller.advanceDevTestPhase(guild);
+      expect(session.state.phase).toBe('ROAMING_STEP');
+      expect(session.state.cycle).toBe(2);
+    }
+  });
 });

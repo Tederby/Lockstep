@@ -6,3 +6,4 @@ export * from './gimmickResolver.js';
 export * from './intel.js';
 export * from './simulation.js';
 export * from './gameState.js';
+export * from './botAi.js';

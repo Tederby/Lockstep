@@ -39,6 +39,10 @@ export interface ThemeDefinition {
       startGame: string;
       toggleSpectator: string;
       resetLobby: string;
+      sessionSettings: string;
+      devTest: string;
+      nextPhase: string;
+      gimmickGuide: string;
     };
     normalTaskTemplates: TaskTemplate[];
     highRiskTaskTemplates: TaskTemplate[];
@@ -97,7 +101,11 @@ export const THEMES: Record<string, ThemeDefinition> = {
         voteTransferHost: 'Vote Ganti Host',
         startGame: 'Mulai Game',
         toggleSpectator: 'Mode Penonton',
-        resetLobby: 'Buka Lobby Baru'
+        resetLobby: 'Buka Lobby Baru',
+        sessionSettings: 'Pengaturan Sesi',
+        devTest: 'Dev Test',
+        nextPhase: 'Next Phase',
+        gimmickGuide: 'Panduan Gimmick'
       },
       normalTaskTemplates: [
         { title: 'Kalibrasi Sekring', description: 'Periksa panel daya agar lampu koridor tetap stabil.' },
@@ -163,7 +171,11 @@ export const THEMES: Record<string, ThemeDefinition> = {
         voteTransferHost: 'Vote Ganti Host',
         startGame: 'Mulai Game',
         toggleSpectator: 'Mode Penonton',
-        resetLobby: 'Buka Lobby Baru'
+        resetLobby: 'Buka Lobby Baru',
+        sessionSettings: 'Pengaturan Sesi',
+        devTest: 'Dev Test',
+        nextPhase: 'Next Phase',
+        gimmickGuide: 'Panduan Gimmick'
       },
       normalTaskTemplates: [
         { title: 'Reset Generator', description: 'Stabilkan tegangan cadangan bangsal.' },

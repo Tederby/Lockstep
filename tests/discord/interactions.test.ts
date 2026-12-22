@@ -175,4 +175,197 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
       expect.objectContaining({ flags: MessageFlags.Ephemeral })
     );
   });
+
+  it('opens Host-gated 5-row Lobby Settings dropdown panel and updates config via deferUpdate()', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+
+    const nonHostBtn = {
+      guild,
+      customId: CUSTOM_IDS.LOBBY_SETTINGS,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(nonHostBtn, controller);
+    expect(nonHostBtn.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('Host Lobby'),
+        flags: MessageFlags.Ephemeral
+      })
+    );
+
+    const hostBtn = {
+      guild,
+      customId: CUSTOM_IDS.LOBBY_SETTINGS,
+      user: { id: 'u1' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(hostBtn, controller);
+    const panelPayload = (hostBtn.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(panelPayload.components).toHaveLength(5);
+    expect(panelPayload.flags).toBe(MessageFlags.Ephemeral);
+
+    const taskSelect = {
+      guild,
+      customId: CUSTOM_IDS.CFG_SELECT_TASKS,
+      user: { id: 'u1' },
+      memberPermissions: null,
+      values: ['0.6:3'],
+      deferUpdate: vi.fn(async () => undefined),
+      editReply: vi.fn(async () => undefined)
+    } as unknown as StringSelectMenuInteraction;
+    await handleSelectMenuInteraction(taskSelect, controller);
+    expect(taskSelect.deferUpdate).toHaveBeenCalled();
+    const session = controller.getSession('g1')!;
+    expect(session.state.config.selectiveTaskRatio).toBe(0.6);
+    expect(session.state.config.highRiskTaskCount).toBe(3);
+  });
+
+  it('gates DEV_NEXT_PHASE to Host, calls deferUpdate() before advanceDevTestPhase, and serves GIMMICK_GUIDE', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+
+    const guideBtn = {
+      guild,
+      customId: CUSTOM_IDS.GIMMICK_GUIDE,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(guideBtn, controller);
+    expect(guideBtn.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flags: MessageFlags.Ephemeral,
+        embeds: expect.any(Array)
+      })
+    );
+
+    const nonHostNext = {
+      guild,
+      customId: CUSTOM_IDS.DEV_NEXT_PHASE,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(nonHostNext, controller);
+    expect(nonHostNext.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('Host Lobby'),
+        flags: MessageFlags.Ephemeral
+      })
+    );
+
+    const order: string[] = [];
+    vi.spyOn(controller, 'advanceDevTestPhase').mockImplementation(async () => {
+      order.push('advanceDevTestPhase');
+      return { ok: true };
+    });
+    const hostNext = {
+      guild,
+      customId: CUSTOM_IDS.DEV_NEXT_PHASE,
+      user: { id: 'u1' },
+      memberPermissions: null,
+      deferUpdate: vi.fn(async () => {
+        order.push('deferUpdate');
+      }),
+      followUp: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(hostNext, controller);
+    expect(order).toEqual(['deferUpdate', 'advanceDevTestPhase']);
+  });
+
+  it('shows synced destination and stalk missing-target warning inside SPECIAL_ACTION', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+    await controller.startMatch(guild);
+    await controller.enterRoamingFromBriefingPhase(guild);
+
+    const session = controller.getSession('g1')!;
+    const devilId = Object.values(session.state.players).find((p) => p.faction === 'EVIL')!.id;
+    await controller.submitRoamingChoice(guild, devilId, 'f2_library');
+    const draft = controller.getOrCreateDraft('g1', devilId)!;
+    draft.devilMode = 'stalk';
+    draft.devilTargetId = undefined;
+
+    const specialBtn = {
+      guild,
+      customId: CUSTOM_IDS.SPECIAL_ACTION,
+      user: { id: devilId },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(specialBtn, controller);
+    const payload = (specialBtn.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    const desc = payload.embeds[0].data.description as string;
+    expect(desc).toContain('Tujuan Langkah Ini:');
+    expect(desc).toContain('Perpustakaan');
+    expect(desc).toContain('belum memilih pemain target');
+  });
+
+  it('updates themeId and spectatorMapMode via CFG_SELECT_THEME_SPECTATOR and serves omniscient map by mode', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+
+    const themeSpecSelect = {
+      guild,
+      customId: CUSTOM_IDS.CFG_SELECT_THEME_SPECTATOR,
+      user: { id: 'u1' },
+      memberPermissions: null,
+      values: ['ashen_ward:all'],
+      deferUpdate: vi.fn(async () => undefined),
+      editReply: vi.fn(async () => undefined)
+    } as unknown as StringSelectMenuInteraction;
+    await handleSelectMenuInteraction(themeSpecSelect, controller);
+    const session = controller.getSession('g1')!;
+    expect(session.state.config.themeId).toBe('ashen_ward');
+    expect(session.state.config.spectatorMapMode).toBe('all');
+
+    await controller.startMatch(guild);
+    await controller.enterRoamingFromBriefingPhase(guild);
+    await controller.resolveCurrentStep(guild);
+
+    const specGetSpy = vi.spyOn(session.renderCache, 'getSpectatorMap');
+    const pubGetSpy = vi.spyOn(session.renderCache, 'getPublicMap');
+
+    // Mode 'all': unregistered spectator sees omniscient map
+    const specBtn = {
+      guild,
+      customId: CUSTOM_IDS.VIEW_PERSONAL_MAP,
+      user: { id: 'spectator_99' },
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(specBtn, controller);
+    expect(specGetSpy).toHaveBeenCalledTimes(1);
+    const specPayload = (specBtn.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(specPayload.embeds[0].data.title).toContain('Peta Pengamat');
+
+    // Mode 'dead_only': spectator falls back to public map, dead player sees omniscient map
+    session.state.config.spectatorMapMode = 'dead_only';
+    specGetSpy.mockClear();
+    pubGetSpy.mockClear();
+    await handleButtonInteraction(specBtn, controller);
+    expect(specGetSpy).not.toHaveBeenCalled();
+    expect(pubGetSpy).toHaveBeenCalledTimes(1);
+
+    session.state.players['u2']!.alive = false;
+    specGetSpy.mockClear();
+    const deadBtn = {
+      guild,
+      customId: CUSTOM_IDS.VIEW_PERSONAL_MAP,
+      user: { id: 'u2' },
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(deadBtn, controller);
+    expect(specGetSpy).toHaveBeenCalledTimes(1);
+
+    // Mode 'off': dead player sees public map only
+    session.state.config.spectatorMapMode = 'off';
+    specGetSpy.mockClear();
+    pubGetSpy.mockClear();
+    await handleButtonInteraction(deadBtn, controller);
+    expect(specGetSpy).not.toHaveBeenCalled();
+    expect(pubGetSpy).toHaveBeenCalledTimes(1);
+  });
 });

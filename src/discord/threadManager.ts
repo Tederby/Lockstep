@@ -30,7 +30,8 @@ export class PrivateThreadManager {
   public async provisionForMatch(
     dashboardChannel: TextChannel,
     devilPlayerIds: string[],
-    theme: ThemeDefinition
+    theme: ThemeDefinition,
+    totalDevilCount?: number
   ): Promise<SessionThreads> {
     await this.archiveAndReset(dashboardChannel.guildId);
 
@@ -38,7 +39,7 @@ export class PrivateThreadManager {
     let evilThread: ThreadChannel | null = null;
     let graveyardThread: ThreadChannel | null = null;
 
-    if (devilPlayerIds.length >= 2) {
+    if ((totalDevilCount ?? devilPlayerIds.length) >= 2) {
       try {
         evilThread = await dashboardChannel.threads.create({
           name: `${evilLabel} — Ruang Gelap`,
@@ -103,7 +104,8 @@ export class PrivateThreadManager {
   public async addEliminatedPlayer(
     guildId: string,
     playerId: string,
-    displayName: string
+    displayName: string,
+    isBotAi = false
   ): Promise<void> {
     const { graveyardThread } = this.getThreads(guildId);
     if (!graveyardThread) return;
@@ -111,7 +113,9 @@ export class PrivateThreadManager {
       if (graveyardThread.archived) {
         await graveyardThread.setArchived(false);
       }
-      await graveyardThread.members.add(playerId);
+      if (!isBotAi) {
+        await graveyardThread.members.add(playerId);
+      }
       await graveyardThread.send(`🕯️ **${displayName}** bergabung ke Ruang Arwah.`);
     } catch (err) {
       console.error(`[threads] Failed to add ${playerId} to graveyard thread:`, err);

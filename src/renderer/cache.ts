@@ -11,6 +11,7 @@ import {
   renderEvilTacticalMap,
   renderGoodPersonalMap,
   renderPublicMap,
+  renderSpectatorOmniscientMap,
   type RenderMapOptions
 } from './mapRenderer.js';
 import {
@@ -32,6 +33,7 @@ export class RoundRenderCache {
   private cycleNumber: number | null = null;
   private stepNumber: number | null = null;
   private publicBuffer: Buffer | null = null;
+  private spectatorBuffer: Buffer | null = null;
   private eventCardBuffer: Buffer | null = null;
   private playerBuffers = new Map<string, Buffer>();
   private format: 'webp' | 'png' = 'webp';
@@ -43,6 +45,7 @@ export class RoundRenderCache {
     options: Omit<RenderMapOptions, 'playerDisplayName'> & { avatarCache?: AvatarCache } = {}
   ): Promise<void> {
     this.publicBuffer = null;
+    this.spectatorBuffer = null;
     this.playerBuffers.clear();
     this.cycleNumber = simulation.cycle;
     this.stepNumber = simulation.step;
@@ -51,6 +54,9 @@ export class RoundRenderCache {
     const tasks: Array<Promise<void>> = [
       renderPublicMap(map, simulation.publicIntel, options).then((buf) => {
         this.publicBuffer = buf;
+      }),
+      renderSpectatorOmniscientMap(map, simulation, players, options).then((buf) => {
+        this.spectatorBuffer = buf;
       })
     ];
 
@@ -162,6 +168,10 @@ export class RoundRenderCache {
     return this.publicBuffer;
   }
 
+  public getSpectatorMap(): Buffer | null {
+    return this.spectatorBuffer;
+  }
+
   public getEventCard(): Buffer | null {
     return this.eventCardBuffer;
   }
@@ -178,6 +188,7 @@ export class RoundRenderCache {
     this.cycleNumber = null;
     this.stepNumber = null;
     this.publicBuffer = null;
+    this.spectatorBuffer = null;
     this.eventCardBuffer = null;
     this.playerBuffers.clear();
   }

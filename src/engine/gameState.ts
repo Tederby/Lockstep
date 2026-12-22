@@ -20,6 +20,7 @@ export interface StartGameOptions {
   normalTaskTemplates?: readonly TaskTemplate[];
   highRiskTaskTemplates?: readonly TaskTemplate[];
   seed?: number;
+  roleOverrides?: Record<string, RoleId>;
 }
 
 export interface StepResolveOptions {
@@ -76,14 +77,47 @@ export function getAlivePlayers(state: GameState): PlayerState[] {
     .filter((p) => p.alive && !p.spectator);
 }
 
+/**
+ * Determines whether a Discord user may view the omniscient Spectator / Arwah map.
+ * Alive active players can never view it regardless of mode.
+ */
+export function canViewSpectatorMap(state: GameState, userId: string): boolean {
+  const mode = state.config.spectatorMapMode;
+  if (mode === 'off') return false;
+
+  const player = state.players[userId];
+  if (player && !player.spectator && player.alive) return false;
+
+  if (mode === 'dead_only') {
+    return Boolean(player && !player.spectator && !player.alive);
+  }
+
+  return true;
+}
+
 function resolveValidHostId(
   playerOrder: readonly string[],
   players: Record<string, PlayerState>,
   preferredHostId: string | null
 ): string | null {
-  if (preferredHostId && players[preferredHostId] && !players[preferredHostId]!.spectator) {
-    return preferredHostId;
+  const hasHumanActive = playerOrder.some((id) => {
+    const p = players[id];
+    return p !== undefined && !p.spectator && !p.isBotAi;
+  });
+
+  if (preferredHostId) {
+    const preferred = players[preferredHostId];
+    if (preferred && !preferred.spectator && (!preferred.isBotAi || !hasHumanActive)) {
+      return preferredHostId;
+    }
   }
+
+  const nextHuman = playerOrder.find((id) => {
+    const p = players[id];
+    return p !== undefined && !p.spectator && !p.isBotAi;
+  });
+  if (nextHuman) return nextHuman;
+
   const nextActive = playerOrder.find((id) => players[id] && !players[id]!.spectator);
   return nextActive ?? null;
 }
@@ -106,7 +140,8 @@ export function registerPlayer(
   playerId: string,
   displayName: string,
   hubNodeId: string,
-  forceSpectator = false
+  forceSpectator = false,
+  isBotAi = false
 ): GameState {
   const existing = state.players[playerId];
   if (existing) {
@@ -125,6 +160,7 @@ export function registerPlayer(
     displayName,
     alive: !isSpectator,
     spectator: isSpectator,
+    ...(isBotAi ? { isBotAi: true } : {}),
     role: null,
     faction: null,
     currentRoom: hubNodeId,
@@ -320,19 +356,63 @@ export function startGame(
   }
 
   const maxAllowedEvil = Math.max(1, Math.floor((active.length - 1) / 2));
-  const evilCount = Math.max(1, Math.min(state.config.evilCount, maxAllowedEvil));
-  const goodCount = active.length - evilCount;
-
-  const deck: RoleId[] = [];
-  for (let i = 0; i < evilCount; i++) deck.push('devil');
-  for (let i = 0; i < goodCount; i++) deck.push('civilian');
-
   const rng = createSeededRng(options.seed ?? state.seedState);
-  const shuffled = rng.shuffle(deck);
+  const roleByPlayerId = new Map<string, RoleId>();
+
+  if (options.roleOverrides) {
+    const forcedDevilIds: string[] = [];
+    for (const p of active) {
+      if (options.roleOverrides[p.id] === 'devil' && forcedDevilIds.length < maxAllowedEvil) {
+        forcedDevilIds.push(p.id);
+      }
+    }
+    const forcedDevilSet = new Set(forcedDevilIds);
+
+    const maxForcedCivilian = active.length - Math.max(1, forcedDevilIds.length);
+    const forcedCivilianIds: string[] = [];
+    for (const p of active) {
+      if (
+        !forcedDevilSet.has(p.id) &&
+        options.roleOverrides[p.id] === 'civilian' &&
+        forcedCivilianIds.length < maxForcedCivilian
+      ) {
+        forcedCivilianIds.push(p.id);
+      }
+    }
+
+    for (const id of forcedDevilIds) roleByPlayerId.set(id, 'devil');
+    for (const id of forcedCivilianIds) roleByPlayerId.set(id, 'civilian');
+
+    const effectiveEvilCount = Math.max(
+      1,
+      Math.min(Math.max(state.config.evilCount, forcedDevilIds.length), maxAllowedEvil)
+    );
+    const unassigned = active.filter((p) => !roleByPlayerId.has(p.id));
+    const remainingEvil = Math.max(0, Math.min(effectiveEvilCount - forcedDevilIds.length, unassigned.length));
+    const remainingDeck: RoleId[] = [];
+    for (let i = 0; i < remainingEvil; i++) remainingDeck.push('devil');
+    for (let i = remainingEvil; i < unassigned.length; i++) remainingDeck.push('civilian');
+    const shuffledRemaining = rng.shuffle(remainingDeck);
+    unassigned.forEach((p, idx) => {
+      roleByPlayerId.set(p.id, shuffledRemaining[idx]!);
+    });
+  } else {
+    const evilCount = Math.max(1, Math.min(state.config.evilCount, maxAllowedEvil));
+    const goodCount = active.length - evilCount;
+
+    const deck: RoleId[] = [];
+    for (let i = 0; i < evilCount; i++) deck.push('devil');
+    for (let i = 0; i < goodCount; i++) deck.push('civilian');
+
+    const shuffled = rng.shuffle(deck);
+    active.forEach((p, idx) => {
+      roleByPlayerId.set(p.id, shuffled[idx]!);
+    });
+  }
 
   const nextPlayers: Record<string, PlayerState> = { ...state.players };
-  active.forEach((p, idx) => {
-    const role = shuffled[idx]!;
+  active.forEach((p) => {
+    const role = roleByPlayerId.get(p.id)!;
     const faction: Faction = role === 'devil' ? 'EVIL' : 'GOOD';
     nextPlayers[p.id] = {
       ...p,
