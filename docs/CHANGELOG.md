@@ -1,5 +1,8 @@
 # Lockstep — Changelog
 
+## 2026-12-22 — Unmistakable Diegetic Start & End Route Indicators
+- Added distinct diegetic route endpoint markers in `src/renderer/mapRenderer.ts`: hollow ivory-filled double ink ring labeled `MULAI (t0)` for route origin, solid dried-blood wax-pin bullseye with radial ink wash labeled `AKHIR (tN)` for route destination (plus `DIAM (t0)` when stationary), and slightly bolder tapered quill arrowheads so start/end points read immediately on mobile without zooming.
+
 ## 2026-12-22 — Rename B1F Cell Block to Kamar & Zero-Overlap Label Collision Avoidance
 - Renamed `b1f_cell_block` display name from `Blok Sel` to `Kamar (B1F)` (`shortLabel: "Kamar"`) in `src/config/map.json`, `docs/GAME_DESIGN.md`, and `README.md`.
 - Added per-room `labelOffset` in `src/config/map.json`, deterministic 2D bounding-box `LabelPlacer` in `src/renderer/baseMap.ts`, two-pass PFP circle pre-reservation, and exact staircase artwork anchors (`STAIR_ANCHORS`) in `src/renderer/mapRenderer.ts` to eliminate text overlaps across all three rendered folios (`public.webp` 75.4 KB, `good_player.webp` 78.2 KB, `evil_cheatsheet.webp` 84.0 KB).

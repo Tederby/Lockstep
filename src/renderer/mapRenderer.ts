@@ -156,9 +156,9 @@ function drawSketchedPolyline(
     const ax = p1.x + (p2.x - p1.x) * 0.55;
     const ay = p1.y + (p2.y - p1.y) * 0.55;
     const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-    const head = Math.min(11, Math.max(7, lineWidth * 2.5));
+    const head = Math.min(13, Math.max(8.5, lineWidth * 3.1));
 
-    ctx.globalAlpha = Math.min(0.92, alpha + 0.06);
+    ctx.globalAlpha = Math.min(0.95, alpha + 0.08);
     ctx.fillStyle = color;
     ctx.beginPath();
     ctx.moveTo(ax + Math.cos(ang) * (head * 0.5), ay + Math.sin(ang) * (head * 0.5));
@@ -217,6 +217,130 @@ function drawStairTransitionStamp(
   });
 }
 
+function drawRouteStartEndMarkers(
+  ctx: SKRSContext2D,
+  map: MapDefinition,
+  path: PlayerTickPath,
+  nodeMap: Map<string, MapNode>,
+  color: string,
+  placer: LabelPlacer
+): { startRoomId: string; endRoomId: string } {
+  const lastActive = path.diedAtTick ?? path.positions.length - 1;
+  const startNode = nodeMap.get(path.startRoomId);
+  const endRoomId = path.standbyRoomId;
+  const endNode = nodeMap.get(endRoomId);
+
+  // Find actual arrival tick at standby room (not padded idle ticks)
+  let endTick = lastActive;
+  for (let t = lastActive; t >= 1; t--) {
+    if (path.positions[t] !== path.positions[t - 1]) {
+      endTick = t;
+      break;
+    }
+  }
+  if (path.positions[0] === endRoomId && path.positions.every((p) => p === endRoomId)) {
+    endTick = 0;
+  }
+
+  const sameStartAndEnd = path.startRoomId === endRoomId && endTick === 0;
+
+  if (startNode && sameStartAndEnd) {
+    const pos = projectToFolio(map, startNode.floor, startNode.x, startNode.y);
+    const r = startNode.floor === '1F' ? 9.5 : 7;
+    placer.reserveCircle(pos.x, pos.y, r + 3);
+    drawInkWashHalo(ctx, pos.x, pos.y, r * 2.4, [139, 30, 36], 0.28);
+
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = INK.parchmentLight;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = INK.parchmentLight;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, r * 0.38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const fSize = startNode.floor === '1F' ? 12 : 9.5;
+    drawDiegeticText(ctx, 'DIAM (t0)', pos.x, pos.y - r - 10, {
+      font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
+      color: INK.charcoal,
+      placer,
+      fontSizeHint: fSize
+    });
+    return { startRoomId: path.startRoomId, endRoomId };
+  }
+
+  // START marker: crisp hollow ivory-filled double ink ring (immediately reads as departure origin)
+  if (startNode) {
+    const pos = projectToFolio(map, startNode.floor, startNode.x, startNode.y);
+    const r = startNode.floor === '1F' ? 9 : 6.5;
+    placer.reserveCircle(pos.x, pos.y, r + 3);
+
+    ctx.save();
+    ctx.fillStyle = INK.parchmentLight;
+    ctx.strokeStyle = INK.charcoal;
+    ctx.lineWidth = startNode.floor === '1F' ? 3 : 2.2;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, r + 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    const fSize = startNode.floor === '1F' ? 12 : 9.5;
+    drawDiegeticText(ctx, 'MULAI (t0)', pos.x, pos.y - r - 10, {
+      font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
+      color: INK.charcoal,
+      placer,
+      fontSizeHint: fSize
+    });
+  }
+
+  // END marker: bold filled dried-blood wax-pin bullseye with radial ink wash (eye snaps here instantly!)
+  if (endNode) {
+    const pos = projectToFolio(map, endNode.floor, endNode.x, endNode.y);
+    const r = endNode.floor === '1F' ? 10 : 7.5;
+    placer.reserveCircle(pos.x, pos.y, r + 3);
+    drawInkWashHalo(ctx, pos.x, pos.y, r * 2.8, [158, 42, 43], 0.36);
+
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = INK.charcoal;
+    ctx.lineWidth = startNode?.floor === '1F' ? 2 : 1.6;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner warm parchment pin dot
+    ctx.fillStyle = INK.parchmentLight;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, r * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const fSize = endNode.floor === '1F' ? 12 : 9.5;
+    drawDiegeticText(ctx, `AKHIR (t${endTick})`, pos.x, pos.y + r + 11, {
+      font: `bold ${fSize}px Georgia, "Times New Roman", serif`,
+      color,
+      placer,
+      fontSizeHint: fSize
+    });
+  }
+
+  return { startRoomId: path.startRoomId, endRoomId };
+}
+
 function drawDiegeticRoute(
   ctx: SKRSContext2D,
   map: MapDefinition,
@@ -226,7 +350,8 @@ function drawDiegeticRoute(
   color: string,
   baseWidth: number,
   placer: LabelPlacer,
-  dashed = false
+  dashed = false,
+  highlightEndpoints = true
 ): void {
   const edgeUseCount = new Map<string, number>();
   const lastActive = path.diedAtTick ?? path.positions.length - 1;
@@ -292,13 +417,22 @@ function drawDiegeticRoute(
     });
   }
 
-  // Minimal italic serif tick stamps beside start, waypoints, and transitions (collision-free!)
+  // Draw bold, unmistakable START (hollow ring) and END (wax-pin bullseye) markers for primary routes
+  let endpoints: { startRoomId: string; endRoomId: string } | null = null;
+  if (highlightEndpoints) {
+    endpoints = drawRouteStartEndMarkers(ctx, map, path, nodeMap, color, placer);
+  }
+
+  // Minimal italic serif tick stamps beside intermediate waypoints (skipping redundant start/end ticks already shown)
   const ticksByNode = new Map<string, number[]>();
   for (let t = 0; t <= lastActive; t++) {
     const room = path.positions[t]!;
     const prev = t > 0 ? path.positions[t - 1] : null;
     const isWaypoint = path.waypoints.some((w) => w.tick === t && w.roomId === room);
     if (t === 0 || room !== prev || isWaypoint) {
+      if (endpoints && ((t === 0 && room === endpoints.startRoomId) || room === endpoints.endRoomId)) {
+        continue;
+      }
       const arr = ticksByNode.get(room) ?? [];
       if (!arr.includes(t)) arr.push(t);
       ticksByNode.set(room, arr);
@@ -794,7 +928,7 @@ export async function renderGoodPersonalMap(
   drawFolioMarginHeader(
     ctx,
     `Catatan Investigasi: ${playerLabel} (Malam ${intel.round})`,
-    `Terlihat: ${explicitCount} · Terdengar: ${implicitCount} · Garis tinta = rutemu`
+    `Terlihat: ${explicitCount} · Terdengar: ${implicitCount} · Cincin kosong = Mulai · Titik merah = Akhir`
   );
 
   for (const nodeId of intel.activeBlackoutNodeIds) {
@@ -883,9 +1017,9 @@ export async function renderEvilTacticalMap(
     drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'gelap', placer);
   }
 
-  // 2. Teammate routes in muted sepia dashed ink
+  // 2. Teammate routes in muted sepia dashed ink (no big start/end pins so they don't compete with own route)
   for (const mate of intel.teammates) {
-    drawDiegeticRoute(ctx, map, mate.path, nodeMap, edgeLookup, INK.sepia, 2.5, placer, true);
+    drawDiegeticRoute(ctx, map, mate.path, nodeMap, edgeLookup, INK.sepia, 2.5, placer, true, false);
     const mateRoom = nodeMap.get(mate.standbyRoomId);
     if (mateRoom) {
       const p = projectToFolio(map, mateRoom.floor, mateRoom.x, mateRoom.y);
