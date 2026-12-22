@@ -25,14 +25,15 @@
     },
     {
       "id": "b1f_cell_block",
-      "name": "Blok Sel (B1F)",
-      "shortLabel": "Blok Sel",
+      "name": "Kamar (B1F)",
+      "shortLabel": "Kamar",
       "floor": "B1F",
       "x": 395,
       "y": 161,
       "wing": "B1F",
       "selectable": true,
-      "isOutdoor": false
+      "isOutdoor": false,
+      "labelOffset": [0, -34]
     },
     {
       "id": "b1f_incinerator",
@@ -43,7 +44,8 @@
       "y": 342,
       "wing": "B1F",
       "selectable": true,
-      "isOutdoor": false
+      "isOutdoor": false,
+      "labelOffset": [0, 34]
     },
     {
       "id": "b1f_disciplinary",
@@ -54,7 +56,8 @@
       "y": 346,
       "wing": "B1F",
       "selectable": true,
-      "isOutdoor": false
+      "isOutdoor": false,
+      "labelOffset": [0, 44]
     },
 
     {
@@ -69,7 +72,8 @@
       "isOutdoor": false,
       "isChokepoint": true,
       "doorSightRoomIds": ["f1_parlor"],
-      "wallAdjacentRoomIds": ["f1_courtroom_passage"]
+      "wallAdjacentRoomIds": ["f1_courtroom_passage"],
+      "labelOffset": [0, -34]
     },
     {
       "id": "f1_lounge",
@@ -82,7 +86,8 @@
       "selectable": true,
       "isOutdoor": false,
       "isChokepoint": true,
-      "wallAdjacentRoomIds": ["f1_courtyard", "f1_wc"]
+      "wallAdjacentRoomIds": ["f1_courtyard", "f1_wc"],
+      "labelOffset": [0, -38]
     },
     {
       "id": "f1_nw_corridor",
@@ -145,7 +150,8 @@
       "wing": "1F • Barat Laut",
       "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f1_storage"]
+      "wallAdjacentRoomIds": ["f1_storage"],
+      "labelOffset": [-20, -18]
     },
     {
       "id": "f1_storage",
@@ -181,7 +187,8 @@
       "wing": "1F • Tengah",
       "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f1_shower", "f1_parlor", "f1_lounge"]
+      "wallAdjacentRoomIds": ["f1_shower", "f1_parlor", "f1_lounge"],
+      "labelOffset": [0, 32]
     },
     {
       "id": "f1_shower",
@@ -193,7 +200,8 @@
       "wing": "1F • Barat",
       "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f1_courtyard"]
+      "wallAdjacentRoomIds": ["f1_courtyard"],
+      "labelOffset": [0, 32]
     },
     {
       "id": "f1_dining_hall",
@@ -241,7 +249,8 @@
       "y": 464,
       "wing": "Luar • Selatan",
       "selectable": true,
-      "isOutdoor": true
+      "isOutdoor": true,
+      "labelOffset": [0, -18]
     },
     {
       "id": "ext_west_path",
@@ -297,7 +306,8 @@
       "y": 38,
       "wing": "Guesthouse",
       "selectable": true,
-      "isOutdoor": true
+      "isOutdoor": true,
+      "labelOffset": [0, -24]
     },
     {
       "id": "ext_water_room",
@@ -308,7 +318,8 @@
       "y": 38,
       "wing": "Guesthouse",
       "selectable": true,
-      "isOutdoor": true
+      "isOutdoor": true,
+      "labelOffset": [0, -24]
     },
     {
       "id": "ext_earth_room",
@@ -319,7 +330,8 @@
       "y": 38,
       "wing": "Guesthouse",
       "selectable": true,
-      "isOutdoor": true
+      "isOutdoor": true,
+      "labelOffset": [0, -24]
     },
 
     {
@@ -334,7 +346,8 @@
       "isOutdoor": false,
       "isChokepoint": true,
       "doorSightRoomIds": ["f2_recreation", "f2_atelier"],
-      "wallAdjacentRoomIds": ["f2_library"]
+      "wallAdjacentRoomIds": ["f2_library"],
+      "labelOffset": [0, -34]
     },
     {
       "id": "f2_south_corridor",
@@ -380,7 +393,8 @@
       "y": 346,
       "wing": "2F • Barat Daya",
       "selectable": true,
-      "isOutdoor": false
+      "isOutdoor": false,
+      "labelOffset": [-28, -28]
     },
     {
       "id": "f2_library",
@@ -392,7 +406,8 @@
       "wing": "2F • Timur",
       "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f2_hall"]
+      "wallAdjacentRoomIds": ["f2_hall"],
+      "labelOffset": [0, -54]
     }
   ],
   "edges": [

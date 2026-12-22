@@ -34,7 +34,7 @@
 
 All three textless cropped Manosaba floorplans (`assets/maps/{b1f,1f,2f}.png`, identical `1050×496` registration) are connected strictly along verified doorways, perimeter corridors, exterior paths, and the 2 cross-floor staircases (`B1F Tangga <-> 1F Lorong Sidang` and `1F Lobi Utama/Lounge <-> 2F Aula 2F`):
 
-- **B1F (3 selectable rooms + 1 landing chokepoint):** `Blok Sel`, `Insinerator`, `Sel Isolasi` (hub: `Tangga B1F`).
+- **B1F (3 selectable rooms + 1 landing chokepoint):** `Kamar`, `Insinerator`, `Sel Isolasi` (hub: `Tangga B1F`).
 - **1F Interior (11 selectable rooms + 3 corridor hubs):** `Lobi Utama` (Match Spawn Hub), `Lounge`, `Ruang Tamu`, `Klinik`, `Gudang Kecil`, `WWC`, `Halaman Dalam`, `Ruang Mandi`, `Ruang Makan`, `Dapur`, `Ruang Sidang` (transit corridors: `Koridor Barat-Laut`, `Koridor Barat-Selatan`, `Lorong Sidang`).
 - **1F Exterior / Surround (6 selectable outdoor areas + 2 exterior paths):** `Halaman Depan`, `Gudang Luar`, `Sunroom`, `Ruang Api`, `Ruang Air`, `Ruang Tanah` (paths: `Jalur Luar Barat`, `Depan Guesthouse`).
 - **2F (4 selectable rooms + 2 corridor hubs):** `Aula 2F`, `Ruang Rekreasi`, `Atelier Noa`, `Perpustakaan` (corridors: `Koridor Selatan 2F`, `Koridor Keliling 2F`).

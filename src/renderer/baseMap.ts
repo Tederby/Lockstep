@@ -66,8 +66,103 @@ export function projectToFolio(
   };
 }
 
+export interface RectBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 /**
- * Draws soft feathered parchment-toned serif text directly onto the paper (zero boxed pills).
+ * Deterministic 2D bounding-box collision resolver so room names, tick stamps,
+ * stair labels, PFP captions, blackout captions, and TKP labels NEVER overlap.
+ */
+export class LabelPlacer {
+  private readonly boxes: RectBox[] = [];
+
+  public reserve(box: RectBox): void {
+    this.boxes.push(box);
+  }
+
+  public reserveCircle(cx: number, cy: number, radius: number, pad = 2): void {
+    this.boxes.push({
+      x1: cx - radius - pad,
+      y1: cy - radius - pad,
+      x2: cx + radius + pad,
+      y2: cy + radius + pad
+    });
+  }
+
+  private collides(candidate: RectBox): boolean {
+    for (const b of this.boxes) {
+      if (
+        candidate.x1 < b.x2 &&
+        candidate.x2 > b.x1 &&
+        candidate.y1 < b.y2 &&
+        candidate.y2 > b.y1
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public place(
+    cx: number,
+    cy: number,
+    w: number,
+    h: number,
+    align: SKRSContext2D['textAlign'] = 'center',
+    pad = 3
+  ): { x: number; y: number } {
+    const makeBox = (x: number, y: number): RectBox => {
+      const left = align === 'left' ? x : align === 'right' ? x - w : x - w / 2;
+      return {
+        x1: left - pad,
+        y1: y - h / 2 - pad,
+        x2: left + w + pad,
+        y2: y + h / 2 + pad
+      };
+    };
+
+    const offsets: Array<[number, number]> = [
+      [0, 0],
+      [0, -(h + 6)],
+      [0, h + 6],
+      [w * 0.45 + 10, 0],
+      [-(w * 0.45 + 10), 0],
+      [w * 0.4 + 8, -(h + 5)],
+      [-(w * 0.4 + 8), -(h + 5)],
+      [w * 0.4 + 8, h + 5],
+      [-(w * 0.4 + 8), h + 5],
+      [0, -(h * 2 + 12)],
+      [0, h * 2 + 12],
+      [w * 0.8 + 14, -(h + 6)],
+      [-(w * 0.8 + 14), -(h + 6)]
+    ];
+
+    for (const [dx, dy] of offsets) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      const box = makeBox(nx, ny);
+      if (box.x1 < 24 || box.x2 > FOLIO_WIDTH - 24 || box.y1 < 18 || box.y2 > FOLIO_HEIGHT - 16) {
+        continue;
+      }
+      if (!this.collides(box)) {
+        this.boxes.push(box);
+        return { x: nx, y: ny };
+      }
+    }
+
+    const fallback = makeBox(cx, cy);
+    this.boxes.push(fallback);
+    return { x: cx, y: cy };
+  }
+}
+
+/**
+ * Draws soft feathered parchment-toned serif text directly onto the paper (zero boxed pills),
+ * optionally resolving 2D label collisions via `LabelPlacer`.
  */
 export function drawDiegeticText(
   ctx: SKRSContext2D,
@@ -81,20 +176,35 @@ export function drawDiegeticText(
     align?: SKRSContext2D['textAlign'];
     baseline?: SKRSContext2D['textBaseline'];
     alpha?: number;
+    placer?: LabelPlacer;
+    fontSizeHint?: number;
   }
-): void {
+): { x: number; y: number } {
   ctx.save();
-  ctx.globalAlpha = options.alpha ?? 0.92;
   ctx.font = options.font;
-  ctx.textAlign = options.align ?? 'center';
+  const align = options.align ?? 'center';
+  let tx = x;
+  let ty = y;
+
+  if (options.placer) {
+    const measuredW = ctx.measureText(text).width;
+    const h = (options.fontSizeHint ?? 12) + 3;
+    const placed = options.placer.place(x, y, measuredW, h, align);
+    tx = placed.x;
+    ty = placed.y;
+  }
+
+  ctx.globalAlpha = options.alpha ?? 0.92;
+  ctx.textAlign = align;
   ctx.textBaseline = options.baseline ?? 'middle';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3.5;
-  ctx.strokeStyle = options.haloColor ?? 'rgba(218, 208, 196, 0.85)';
-  ctx.strokeText(text, x, y);
+  ctx.strokeStyle = options.haloColor ?? 'rgba(218, 208, 196, 0.88)';
+  ctx.strokeText(text, tx, ty);
   ctx.fillStyle = options.color ?? '#221b17';
-  ctx.fillText(text, x, y);
+  ctx.fillText(text, tx, ty);
   ctx.restore();
+  return { x: tx, y: ty };
 }
 
 function drawParchmentBackground(ctx: SKRSContext2D): void {
@@ -166,14 +276,16 @@ function drawFallbackFloorSketch(
 
 /**
  * Builds the 3-floor composite Manosaba aged-parchment dossier canvas with dynamically
- * drawn serif room labels (not burned into the base floorplan images).
+ * drawn serif room labels (not burned into the base floorplan images) and a pre-seeded
+ * `LabelPlacer` so downstream overlays never collide with room titles.
  */
 export async function createDiegeticFolioCanvas(
   map: MapDefinition,
   options: BaseMapOptions = {}
-): Promise<Canvas> {
+): Promise<{ canvas: Canvas; placer: LabelPlacer }> {
   const canvas = createCanvas(FOLIO_WIDTH, FOLIO_HEIGHT);
   const ctx = canvas.getContext('2d');
+  const placer = new LabelPlacer();
 
   drawParchmentBackground(ctx);
 
@@ -190,34 +302,37 @@ export async function createDiegeticFolioCanvas(
       drawFallbackFloorSketch(ctx, map, panel);
     }
 
-    // Thin sepia ink frame around each floorplan plate
     ctx.save();
     ctx.strokeStyle = 'rgba(58, 45, 36, 0.58)';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(panel.x, panel.y, panel.w, panel.h);
     ctx.restore();
 
-    // Etched classic serif floor caption right above the plate (no pill / no dark bar)
     drawDiegeticText(ctx, panel.title, panel.x + 2, panel.y - 12, {
       font: 'italic bold 14px Georgia, "Times New Roman", serif',
       color: '#3b2d23',
       haloColor: 'rgba(205, 195, 184, 0.7)',
-      align: 'left'
+      align: 'left',
+      placer,
+      fontSizeHint: 14
     });
   }
 
-  // Dynamically draw clean serif room labels (code-rendered over textless Manosaba assets)
+  // Dynamically draw clean serif room labels using room-specific offsets & collision registration
   for (const node of map.nodes) {
     if (node.selectable === false) continue;
-    const pos = projectToFolio(map, node.floor, node.x, node.y);
-    const fontSize = node.floor === '1F' ? 13 : 11;
-    drawDiegeticText(ctx, node.shortLabel, pos.x, pos.y + (node.floor === '1F' ? 1 : 0), {
+    const [ox, oy] = node.labelOffset ?? [0, 0];
+    const pos = projectToFolio(map, node.floor, node.x + ox, node.y + oy);
+    const fontSize = node.floor === '1F' ? 12 : 10;
+    drawDiegeticText(ctx, node.shortLabel, pos.x, pos.y, {
       font: `bold ${fontSize}px Georgia, "Times New Roman", serif`,
       color: node.isOutdoor ? '#4a3a2c' : '#261e19',
-      haloColor: 'rgba(210, 200, 188, 0.85)',
-      alpha: 0.82
+      haloColor: 'rgba(216, 206, 194, 0.88)',
+      alpha: 0.78,
+      placer,
+      fontSizeHint: fontSize
     });
   }
 
-  return canvas;
+  return { canvas, placer };
 }

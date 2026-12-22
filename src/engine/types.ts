@@ -31,6 +31,8 @@ export interface MapNode {
   doorSightRoomIds?: string[];
   /** Indoor rooms adjacent behind a solid wall without a doorway (Implicit clue: blank silhouette, indoor-only). */
   wallAdjacentRoomIds?: string[];
+  /** Optional floor-local offset [dx, dy] for base room label placement to avoid walls/doorways. */
+  labelOffset?: [number, number];
 }
 
 export interface MapEdge {

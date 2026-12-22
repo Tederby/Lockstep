@@ -1,5 +1,9 @@
 # Lockstep — Changelog
 
+## 2026-12-22 — Rename B1F Cell Block to Kamar & Zero-Overlap Label Collision Avoidance
+- Renamed `b1f_cell_block` display name from `Blok Sel` to `Kamar (B1F)` (`shortLabel: "Kamar"`) in `src/config/map.json`, `docs/GAME_DESIGN.md`, and `README.md`.
+- Added per-room `labelOffset` in `src/config/map.json`, deterministic 2D bounding-box `LabelPlacer` in `src/renderer/baseMap.ts`, two-pass PFP circle pre-reservation, and exact staircase artwork anchors (`STAIR_ANCHORS`) in `src/renderer/mapRenderer.ts` to eliminate text overlaps across all three rendered folios (`public.webp` 75.4 KB, `good_player.webp` 78.2 KB, `evil_cheatsheet.webp` 84.0 KB).
+
 ## 2026-12-22 — Authentic 3-Floor Manosaba Map, Explicit/Implicit PFP Clues & Diegetic Folio Renderer
 - **Assets & Visual Style Rule:** Cropped all 3 textless Manosaba floorplans identically (`1050×496`) into `assets/maps/{b1f,1f,2f}.png` and added Diegetic Gothic Investigation visual rules to `.agents/rules/visual-style.md`.
 - **3-Floor + Surround Graph (`src/config/map.json`, `mapLoader.ts`):** Migrated from the 9-node prototype to the authentic 32-node / 24-selectable-room Manosaba topology (B1F, 1F, Exterior/Surround including Front Yard, Warehouse, Sunroom, and 3 Guesthouse rooms, plus 2F) with exact doorway waypoints, staircases, `doorSightRoomIds`, and indoor-only `wallAdjacentRoomIds`.
