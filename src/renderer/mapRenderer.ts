@@ -1,249 +1,214 @@
-import type { SKRSContext2D } from '@napi-rs/canvas';
+import type { Canvas, Image, SKRSContext2D } from '@napi-rs/canvas';
 import type {
   EvilTacticalIntel,
+  FloorId,
   GoodPersonalIntel,
   MapDefinition,
+  MapEdge,
   MapNode,
+  PersonalSighting,
   PlayerTickPath,
   PublicIntel
 } from '../engine/types.js';
-import { getNodeMap } from '../engine/graph.js';
-import { createDimmedBaseCanvas, type BaseMapOptions } from './baseMap.js';
+import { canonicalEdgeKey, getNodeMap } from '../engine/graph.js';
+import {
+  createDiegeticFolioCanvas,
+  drawDiegeticText,
+  FOLIO_WIDTH,
+  projectToFolio,
+  type BaseMapOptions
+} from './baseMap.js';
+import type { AvatarCache } from './avatarCache.js';
 
 export interface RenderMapOptions extends BaseMapOptions {
   playerDisplayName?: string;
   themeTitle?: string;
+  avatarCache?: AvatarCache;
+  /** Output image encoding. Defaults to 'webp' for fast mobile Discord delivery (< 450 KB). */
+  format?: 'webp' | 'png';
 }
 
-function drawRoundedRect(
+// Diegetic Gothic Investigation Palette (strictly muted ink-on-parchment)
+const INK = {
+  crimson: '#8B1E24',
+  driedBlood: '#9E2A2B',
+  waxRed: '#B91C1C',
+  charcoal: '#1C1917',
+  sepia: '#5C4B3B',
+  brass: '#946B35',
+  verdigris: '#3F6A58',
+  parchmentLight: '#E8DFD1',
+  parchmentHalo: 'rgba(222, 212, 200, 0.88)'
+} as const;
+
+function buildEdgeLookup(map: MapDefinition): Map<string, MapEdge> {
+  const lookup = new Map<string, MapEdge>();
+  for (const edge of map.edges) {
+    lookup.set(canonicalEdgeKey(edge.from, edge.to), edge);
+  }
+  return lookup;
+}
+
+/**
+ * Resolves the exact floor-local polyline between adjacent nodes `from` and `to`,
+ * preserving corridor bends and doorway crossings from `edge.waypoints`.
+ */
+function resolveEdgePolyline(
+  map: MapDefinition,
+  from: MapNode,
+  to: MapNode,
+  edgeLookup: Map<string, MapEdge>
+): Array<{ x: number; y: number }> {
+  const edge = edgeLookup.get(canonicalEdgeKey(from.id, to.id));
+  const raw: Array<[number, number]> = [[from.x, from.y]];
+
+  if (edge?.waypoints && edge.waypoints.length > 0) {
+    const pts = edge.from === from.id ? edge.waypoints : [...edge.waypoints].reverse();
+    for (const wp of pts) {
+      raw.push(wp);
+    }
+  }
+  raw.push([to.x, to.y]);
+
+  return raw.map(([lx, ly]) => {
+    const p = projectToFolio(map, from.floor, lx, ly);
+    return { x: p.x, y: p.y };
+  });
+}
+
+/**
+ * Deterministic tiny hand-drawn ink jitter so strokes feel sketched by pen on paper
+ * rather than sterile subway-map pipes.
+ */
+function jitterPoint(x: number, y: number, seed: number, amp = 1.2): { x: number; y: number } {
+  const jx = Math.sin(seed * 12.9898) * amp;
+  const jy = Math.cos(seed * 78.233) * amp;
+  return { x: x + jx, y: y + jy };
+}
+
+function drawSketchedPolyline(
+  ctx: SKRSContext2D,
+  points: Array<{ x: number; y: number }>,
+  color: string,
+  lineWidth: number,
+  options: { dashed?: boolean; alpha?: number; offsetPx?: number; seedBase?: number } = {}
+): void {
+  if (points.length < 2) return;
+  const { dashed = false, alpha = 0.84, offsetPx = 0, seedBase = 1 } = options;
+
+  // Compute slightly offset points for return trips on the same hallway
+  const shifted = points.map((p, idx) => {
+    if (offsetPx === 0) return p;
+    const prev = points[Math.max(0, idx - 1)]!;
+    const next = points[Math.min(points.length - 1, idx + 1)]!;
+    const dx = next.x - prev.x;
+    const dy = next.y - prev.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: p.x + (-dy / len) * offsetPx, y: p.y + (dx / len) * offsetPx };
+  });
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Primary ink pass
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = lineWidth;
+  if (dashed) ctx.setLineDash([8, 6]);
+  ctx.beginPath();
+  ctx.moveTo(shifted[0]!.x, shifted[0]!.y);
+  for (let i = 1; i < shifted.length; i++) {
+    const jp = jitterPoint(shifted[i]!.x, shifted[i]!.y, seedBase + i * 3.1, 0.9);
+    ctx.lineTo(jp.x, jp.y);
+  }
+  ctx.stroke();
+
+  // Subtle secondary dry-pen pass for organic ink bleed
+  if (!dashed) {
+    ctx.globalAlpha = alpha * 0.35;
+    ctx.lineWidth = Math.max(1.2, lineWidth * 0.55);
+    ctx.beginPath();
+    ctx.moveTo(shifted[0]!.x, shifted[0]!.y);
+    for (let i = 1; i < shifted.length; i++) {
+      const jp = jitterPoint(shifted[i]!.x, shifted[i]!.y, seedBase + i * 7.7, 1.8);
+      ctx.lineTo(jp.x, jp.y);
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Tapered quill arrowhead along the longest segment
+  let bestIdx = 0;
+  let bestLen = 0;
+  for (let i = 0; i < shifted.length - 1; i++) {
+    const segLen = Math.hypot(shifted[i + 1]!.x - shifted[i]!.x, shifted[i + 1]!.y - shifted[i]!.y);
+    if (segLen > bestLen) {
+      bestLen = segLen;
+      bestIdx = i;
+    }
+  }
+  if (bestLen >= 18) {
+    const p1 = shifted[bestIdx]!;
+    const p2 = shifted[bestIdx + 1]!;
+    const ax = p1.x + (p2.x - p1.x) * 0.55;
+    const ay = p1.y + (p2.y - p1.y) * 0.55;
+    const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    const head = Math.min(11, Math.max(7, lineWidth * 2.5));
+
+    ctx.globalAlpha = Math.min(0.92, alpha + 0.06);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(ax + Math.cos(ang) * (head * 0.5), ay + Math.sin(ang) * (head * 0.5));
+    ctx.lineTo(ax - head * Math.cos(ang - 0.42), ay - head * Math.sin(ang - 0.42));
+    ctx.lineTo(ax - head * 0.65 * Math.cos(ang), ay - head * 0.65 * Math.sin(ang));
+    ctx.lineTo(ax - head * Math.cos(ang + 0.42), ay - head * Math.sin(ang + 0.42));
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawStairTransitionStamp(
   ctx: SKRSContext2D,
   x: number,
   y: number,
-  w: number,
-  h: number,
-  r: number
+  targetFloor: FloorId,
+  scale: number
 ): void {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
-}
-
-function drawHeaderBar(
-  ctx: SKRSContext2D,
-  width: number,
-  title: string,
-  subtitle: string,
-  accent: string
-): void {
-  ctx.fillStyle = 'rgba(8, 13, 24, 0.92)';
-  ctx.fillRect(0, 0, width, 58);
-
-  ctx.fillStyle = accent;
-  ctx.fillRect(0, 56, width, 2);
-
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 20px sans-serif';
-  ctx.fillText(title, 26, 22);
-
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = '13px sans-serif';
-  ctx.fillText(subtitle, 26, 42);
-}
-
-function drawLegendBar(
-  ctx: SKRSContext2D,
-  width: number,
-  height: number,
-  items: Array<{ color: string; label: string }>
-): void {
-  const barH = 46;
-  const y = height - barH;
-  ctx.fillStyle = 'rgba(8, 13, 24, 0.92)';
-  ctx.fillRect(0, y, width, barH);
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.25)';
-  ctx.fillRect(0, y, width, 1);
-
-  let cursorX = 28;
-  const midY = y + barH / 2;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.font = 'bold 13px sans-serif';
-
-  for (const item of items) {
-    ctx.fillStyle = item.color;
-    ctx.beginPath();
-    ctx.arc(cursorX + 6, midY, 6, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillText(item.label, cursorX + 18, midY);
-    cursorX += ctx.measureText(item.label).width + 44;
-  }
-}
-
-function drawBlackoutOverlay(ctx: SKRSContext2D, node: MapNode, label: string): void {
-  const w = 158;
-  const h = 72;
-  const x = node.x - w / 2;
-  const y = node.y - h / 2;
-
+  const r = Math.max(7, 10 * scale);
   ctx.save();
-  ctx.fillStyle = 'rgba(245, 158, 11, 0.18)';
-  drawRoundedRect(ctx, x, y, w, h, 12);
-  ctx.fill();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.strokeStyle = INK.brass;
+  ctx.lineWidth = 2;
+  ctx.globalAlpha = 0.88;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.stroke();
 
-  ctx.strokeStyle = '#f59e0b';
-  ctx.lineWidth = 2.5;
-  ctx.setLineDash([7, 5]);
-  drawRoundedRect(ctx, x, y, w, h, 12);
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.arc(x, y, r + 3.5, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
-
-  // Small amber badge above room
-  const badgeW = 122;
-  const badgeH = 20;
-  ctx.fillStyle = '#b45309';
-  drawRoundedRect(ctx, node.x - badgeW / 2, y - 24, badgeW, badgeH, 6);
-  ctx.fill();
-
-  ctx.fillStyle = '#fef3c7';
-  ctx.font = 'bold 11px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, node.x, y - 14);
   ctx.restore();
+
+  drawDiegeticText(ctx, `ke ${targetFloor}`, x, y - r - 12, {
+    font: `italic bold ${Math.max(9, Math.round(11 * scale))}px Georgia, "Times New Roman", serif`,
+    color: '#6b471c'
+  });
 }
 
-function drawDirectionalSegment(
+function drawDiegeticRoute(
   ctx: SKRSContext2D,
-  from: MapNode,
-  to: MapNode,
-  color: string,
-  lineWidth: number,
-  offsetPx: number,
-  dashed = false
-): void {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const len = Math.hypot(dx, dy);
-  if (len < 1) return;
-
-  const ux = dx / len;
-  const uy = dy / len;
-  // Normal perpendicular vector for clean parallel separation of return paths
-  const nx = -uy * offsetPx;
-  const ny = ux * offsetPx;
-
-  const trim = 24;
-  const sx = from.x + ux * trim + nx;
-  const sy = from.y + uy * trim + ny;
-  const ex = to.x - ux * trim + nx;
-  const ey = to.y - uy * trim + ny;
-
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = lineWidth;
-  ctx.lineCap = 'round';
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 8;
-  if (dashed) {
-    ctx.setLineDash([10, 7]);
-  }
-  ctx.beginPath();
-  ctx.moveTo(sx, sy);
-  ctx.lineTo(ex, ey);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Arrowhead at 55% along the segment
-  const ax = sx + (ex - sx) * 0.56;
-  const ay = sy + (ey - sy) * 0.56;
-  const headLen = 13;
-  const angle = Math.atan2(ey - sy, ex - sx);
-
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(ax + Math.cos(angle) * 4, ay + Math.sin(angle) * 4);
-  ctx.lineTo(
-    ax - headLen * Math.cos(angle - Math.PI / 6),
-    ay - headLen * Math.sin(angle - Math.PI / 6)
-  );
-  ctx.lineTo(
-    ax - headLen * Math.cos(angle + Math.PI / 6),
-    ay - headLen * Math.sin(angle + Math.PI / 6)
-  );
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawTickBadgesForPath(
-  ctx: SKRSContext2D,
+  map: MapDefinition,
   path: PlayerTickPath,
   nodeMap: Map<string, MapNode>,
-  bgColor: string,
-  textColor: string
-): void {
-  // Group tick labels per node (only meaningful transitions: tick 0 and ticks where room changed or waypoint)
-  const ticksByNode = new Map<string, number[]>();
-  const lastActive = path.diedAtTick ?? path.positions.length - 1;
-
-  for (let t = 0; t <= lastActive; t++) {
-    const room = path.positions[t]!;
-    const prev = t > 0 ? path.positions[t - 1] : null;
-    const isWaypoint = path.waypoints.some((w) => w.tick === t && w.roomId === room);
-    if (t === 0 || room !== prev || isWaypoint) {
-      const arr = ticksByNode.get(room) ?? [];
-      if (!arr.includes(t)) arr.push(t);
-      ticksByNode.set(room, arr);
-    }
-  }
-
-  ctx.save();
-  ctx.font = 'bold 12px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  for (const [roomId, ticks] of ticksByNode.entries()) {
-    const node = nodeMap.get(roomId);
-    if (!node) continue;
-    const label = ticks.map((t) => `T${t}`).join(',');
-    const pillW = Math.max(38, ctx.measureText(label).width + 14);
-    const pillH = 22;
-    const px = node.x + 68 - pillW / 2;
-    const py = node.y - 38;
-
-    ctx.fillStyle = bgColor;
-    drawRoundedRect(ctx, px, py, pillW, pillH, 7);
-    ctx.fill();
-
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 1.5;
-    drawRoundedRect(ctx, px, py, pillW, pillH, 7);
-    ctx.stroke();
-
-    ctx.fillStyle = textColor;
-    ctx.fillText(label, px + pillW / 2, py + pillH / 2);
-  }
-  ctx.restore();
-}
-
-function drawRoutePath(
-  ctx: SKRSContext2D,
-  path: PlayerTickPath,
-  nodeMap: Map<string, MapNode>,
+  edgeLookup: Map<string, MapEdge>,
   color: string,
-  lineWidth: number,
+  baseWidth: number,
   dashed = false
 ): void {
   const edgeUseCount = new Map<string, number>();
@@ -258,160 +223,404 @@ function drawRoutePath(
     const to = nodeMap.get(toId);
     if (!from || !to) continue;
 
-    const key = fromId < toId ? `${fromId}::${toId}` : `${toId}::${fromId}`;
+    const key = canonicalEdgeKey(fromId, toId);
+    const edge = edgeLookup.get(key);
+
+    // Cross-floor staircase transition: mark both endpoints cleanly with brass stair stamps
+    if (from.floor !== to.floor || edge?.isStairs) {
+      const pFrom = projectToFolio(map, from.floor, from.x, from.y);
+      const pTo = projectToFolio(map, to.floor, to.x, to.y);
+      drawStairTransitionStamp(ctx, pFrom.x, pFrom.y, to.floor, pFrom.scale);
+      drawStairTransitionStamp(ctx, pTo.x, pTo.y, from.floor, pTo.scale);
+      continue;
+    }
+
     const count = edgeUseCount.get(key) ?? 0;
     edgeUseCount.set(key, count + 1);
+    const scale = from.floor === '1F' ? 1 : 0.68;
+    const offset = count === 0 ? 0 : count % 2 === 1 ? 5 * scale : -5 * scale;
+    const pts = resolveEdgePolyline(map, from, to, edgeLookup);
+    drawSketchedPolyline(ctx, pts, color, baseWidth * scale, {
+      dashed,
+      offsetPx: offset,
+      seedBase: t * 13 + count
+    });
+  }
 
-    const offset = count === 0 ? 0 : count % 2 === 1 ? 10 : -10;
-    drawDirectionalSegment(ctx, from, to, color, lineWidth, offset, dashed);
+  // Minimal italic serif tick stamps beside start, waypoints, and transitions
+  const ticksByNode = new Map<string, number[]>();
+  for (let t = 0; t <= lastActive; t++) {
+    const room = path.positions[t]!;
+    const prev = t > 0 ? path.positions[t - 1] : null;
+    const isWaypoint = path.waypoints.some((w) => w.tick === t && w.roomId === room);
+    if (t === 0 || room !== prev || isWaypoint) {
+      const arr = ticksByNode.get(room) ?? [];
+      if (!arr.includes(t)) arr.push(t);
+      ticksByNode.set(room, arr);
+    }
+  }
+
+  for (const [roomId, ticks] of ticksByNode.entries()) {
+    const node = nodeMap.get(roomId);
+    if (!node) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    const label = ticks.map((t) => `t${t}`).join(',');
+    const fSize = node.floor === '1F' ? 11 : 9;
+
+    // Small hand-drawn ink circle on visited node
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, node.floor === '1F' ? 4 : 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    drawDiegeticText(
+      ctx,
+      label,
+      pos.x + (node.floor === '1F' ? 20 : 14),
+      pos.y + (node.floor === '1F' ? 10 : 7),
+      {
+        font: `italic bold ${fSize}px Georgia, "Times New Roman", serif`,
+        color
+      }
+    );
   }
 }
 
-function drawWaypointTag(
+/**
+ * Draws a circular vintage-tinted Discord PFP photo clipping + classic serif Name (EXPLICIT CLUE).
+ * Falls back gracefully to a diegetic charcoal-parchment monogram stamp if offline/uncached.
+ */
+function drawExplicitPfpClue(
   ctx: SKRSContext2D,
-  node: MapNode,
-  label: string,
-  bg: string,
-  fg: string,
-  offsetY: number
+  x: number,
+  y: number,
+  displayName: string,
+  tick: number,
+  avatar: Image | undefined,
+  radius: number,
+  ringColor: string = INK.crimson,
+  prefix?: string
 ): void {
   ctx.save();
-  ctx.font = 'bold 11px sans-serif';
-  const w = Math.max(58, ctx.measureText(label).width + 14);
-  const h = 20;
-  const x = node.x - w / 2;
-  const y = node.y + offsetY;
 
-  ctx.fillStyle = bg;
-  drawRoundedRect(ctx, x, y, w, h, 6);
+  // Subtle drop shadow directly onto parchment
+  ctx.shadowColor = 'rgba(28, 22, 18, 0.42)';
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetY = 2;
+
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = INK.parchmentLight;
   ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
 
-  ctx.fillStyle = fg;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, node.x, y + h / 2);
+  // Clip circular avatar portrait
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, radius - 1.5, 0, Math.PI * 2);
+  ctx.clip();
+
+  if (avatar) {
+    ctx.drawImage(avatar, x - radius, y - radius, radius * 2, radius * 2);
+    // Warm sepia/parchment glaze so Discord PFP harmonizes with Manosaba aged paper
+    ctx.fillStyle = 'rgba(120, 96, 72, 0.20)';
+    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  } else {
+    // Vintage ink-monogram portrait fallback
+    ctx.fillStyle = '#d4c8ba';
+    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    const initial = (displayName.trim()[0] ?? '?').toUpperCase();
+    ctx.fillStyle = '#332721';
+    ctx.font = `bold ${Math.round(radius * 1.1)}px Georgia, "Times New Roman", serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(initial, x, y + 1);
+  }
+  ctx.restore();
+
+  // Hand-drawn ink ring around photo clip (never sterile pure-white pill stroke)
+  ctx.strokeStyle = ringColor;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(28, 25, 23, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(x, y, radius + 2, 0.3, Math.PI * 1.85);
+  ctx.stroke();
+  ctx.restore();
+
+  // Classic serif Discord Name + tick directly on parchment
+  const label = prefix ? `${prefix} ${displayName} · t${tick}` : `${displayName} · t${tick}`;
+  drawDiegeticText(ctx, label, x, y + radius + 11, {
+    font: `bold ${radius >= 15 ? 12 : 10}px Georgia, "Times New Roman", serif`,
+    color: INK.charcoal
+  });
+}
+
+function drawBlankSilhouetteCircle(ctx: SKRSContext2D, x: number, y: number, radius: number): void {
+  ctx.save();
+  ctx.shadowColor = 'rgba(28, 22, 18, 0.35)';
+  ctx.shadowBlur = 4;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = '#cfc4b7';
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, radius - 1.5, 0, Math.PI * 2);
+  ctx.clip();
+
+  // Classic headless/bust silhouette avatar in muted charcoal ink
+  ctx.fillStyle = 'rgba(46, 38, 33, 0.78)';
+  ctx.beginPath();
+  ctx.arc(x, y - radius * 0.22, radius * 0.34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y + radius * 0.78, radius * 0.68, Math.PI, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.strokeStyle = INK.sepia;
+  ctx.lineWidth = 1.8;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
   ctx.restore();
 }
 
-function resolveMarkerCoords(
+/**
+ * Draws blank silhouette PFP(s) WITHOUT any name (IMPLICIT CLUE: indoor wall audio or blackout).
+ * Stacks multiple silhouettes + `×N` if 2+ people were heard behind the wall.
+ */
+function drawImplicitSilhouetteClue(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  count: number,
+  tick: number,
+  radius: number,
+  isAudioWave: boolean
+): void {
+  const visibleIcons = Math.min(3, Math.max(1, count));
+  const step = Math.round(radius * 0.75);
+  const startX = x - ((visibleIcons - 1) * step) / 2;
+
+  // Subtle acoustic ripple arcs for wall-audio clues
+  if (isAudioWave) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = INK.sepia;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1.4;
+    for (const rOff of [5, 10]) {
+      ctx.beginPath();
+      ctx.arc(x + ((visibleIcons - 1) * step) / 2, y, radius + rOff, -0.55, 0.55);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(startX, y, radius + rOff, Math.PI - 0.55, Math.PI + 0.55);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  for (let i = 0; i < visibleIcons; i++) {
+    drawBlankSilhouetteCircle(ctx, startX + i * step, y, radius);
+  }
+
+  // Strictly NO name — only optional count & tick in muted italic serif
+  const tag = count > 1 ? `×${count} · t${tick}` : `t${tick}`;
+  drawDiegeticText(ctx, tag, x, y + radius + 10, {
+    font: `italic bold ${radius >= 14 ? 11 : 9}px Georgia, "Times New Roman", serif`,
+    color: INK.sepia
+  });
+}
+
+function drawInkWashHalo(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  rgb: [number, number, number],
+  peakAlpha = 0.36
+): void {
+  ctx.save();
+  ctx.globalCompositeOperation = 'multiply';
+  const grad = ctx.createRadialGradient(x, y, radius * 0.15, x, y, radius);
+  grad.addColorStop(0, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${peakAlpha})`);
+  grad.addColorStop(0.65, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${peakAlpha * 0.45})`);
+  grad.addColorStop(1, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBlackoutInkHatch(
+  ctx: SKRSContext2D,
+  x: number,
+  y: number,
+  scale: number,
+  caption: string
+): void {
+  const rx = 44 * scale;
+  const ry = 22 * scale;
+  drawInkWashHalo(ctx, x, y, 48 * scale, [72, 56, 40], 0.38);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.strokeStyle = 'rgba(68, 52, 36, 0.55)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  for (let dx = -rx; dx <= rx; dx += 10 * scale) {
+    ctx.moveTo(x + dx - 8 * scale, y + ry * 0.7);
+    ctx.lineTo(x + dx + 8 * scale, y - ry * 0.7);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  drawDiegeticText(ctx, caption, x, y - ry - 5, {
+    font: `italic bold ${scale >= 0.9 ? 11 : 9}px Georgia, "Times New Roman", serif`,
+    color: '#6b471c'
+  });
+}
+
+function drawFolioMarginHeader(
+  ctx: SKRSContext2D,
+  leftTitle: string,
+  rightNote: string
+): void {
+  // Friendly, zero-clutter diegetic folio margin header directly on parchment (NO dark header bar!)
+  drawDiegeticText(ctx, leftTitle, 40, 34, {
+    font: 'bold 20px Georgia, "Times New Roman", serif',
+    color: '#221a15',
+    align: 'left'
+  });
+
+  drawDiegeticText(ctx, rightNote, FOLIO_WIDTH - 40, 35, {
+    font: 'italic 13px Georgia, "Times New Roman", serif',
+    color: '#4e3e32',
+    align: 'right'
+  });
+
+  // Thin hand-drawn charcoal rule separating top margin from 1F plate
+  ctx.save();
+  ctx.strokeStyle = 'rgba(66, 51, 40, 0.40)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(40, 48);
+  ctx.lineTo(FOLIO_WIDTH - 40, 48);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function resolveSightingFolioCoords(
+  map: MapDefinition,
   nodeMap: Map<string, MapNode>,
+  edgeLookup: Map<string, MapEdge>,
   kind: 'same_node' | 'edge_swap',
   nodeId?: string,
   edge?: [string, string]
-): { x: number; y: number } | null {
+): { x: number; y: number; scale: number } | null {
   if (kind === 'same_node' && nodeId) {
     const n = nodeMap.get(nodeId);
-    return n ? { x: n.x, y: n.y } : null;
+    return n ? projectToFolio(map, n.floor, n.x, n.y) : null;
   }
   if (kind === 'edge_swap' && edge) {
     const a = nodeMap.get(edge[0]);
     const b = nodeMap.get(edge[1]);
     if (!a || !b) return null;
-    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (a.floor !== b.floor) {
+      return projectToFolio(map, a.floor, a.x, a.y);
+    }
+    const pts = resolveEdgePolyline(map, a, b, edgeLookup);
+    const mid = pts[Math.floor(pts.length / 2)]!;
+    const pA = projectToFolio(map, a.floor, a.x, a.y);
+    return { x: mid.x, y: mid.y, scale: pA.scale };
   }
   return null;
 }
 
-function drawSightingMarker(
+function drawSightingsOnFolio(
   ctx: SKRSContext2D,
-  x: number,
-  y: number,
-  text: string,
-  isBlackout: boolean,
-  isSameNode: boolean,
-  stackIndex: number
+  map: MapDefinition,
+  nodeMap: Map<string, MapNode>,
+  edgeLookup: Map<string, MapEdge>,
+  sightings: readonly PersonalSighting[],
+  avatarCache?: AvatarCache
 ): void {
-  const baseOffset = isSameNode ? 68 : 26;
-  const sy = y + baseOffset + stackIndex * 24;
-  ctx.save();
+  const stackCounts = new Map<string, number>();
 
-  // Glowing dot at encounter spot
-  ctx.fillStyle = isBlackout ? '#f59e0b' : '#facc15';
-  ctx.shadowColor = isBlackout ? '#f59e0b' : '#facc15';
-  ctx.shadowBlur = 10;
-  ctx.beginPath();
-  ctx.arc(x, y, 7, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.shadowBlur = 0;
+  for (const sighting of sightings) {
+    const coords = resolveSightingFolioCoords(
+      map,
+      nodeMap,
+      edgeLookup,
+      sighting.kind,
+      sighting.nodeId,
+      sighting.edge
+    );
+    if (!coords) continue;
 
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 2;
-  ctx.stroke();
+    const locKey = `${Math.round(coords.x / 20)}_${Math.round(coords.y / 20)}`;
+    const idx = stackCounts.get(locKey) ?? 0;
+    stackCounts.set(locKey, idx + 1);
 
-  // High-contrast label pill
-  ctx.font = 'bold 12px sans-serif';
-  const padW = ctx.measureText(text).width + 16;
-  const padH = 22;
-  ctx.fillStyle = isBlackout ? 'rgba(120, 53, 15, 0.95)' : 'rgba(15, 23, 42, 0.94)';
-  drawRoundedRect(ctx, x - padW / 2, sy - padH / 2, padW, padH, 7);
-  ctx.fill();
+    const is1F = coords.scale >= 0.9;
+    const radius = is1F ? 16 : 12;
+    const stepX = radius * 3.8;
+    const offsetX = idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (stepX * Math.ceil(idx / 2));
+    const offsetY = (is1F ? -22 : -15) + (idx % 2 === 1 ? 4 : 0);
+    const px = coords.x + offsetX;
+    const py = coords.y + offsetY;
 
-  ctx.strokeStyle = isBlackout ? '#f59e0b' : '#facc15';
-  ctx.lineWidth = 1.5;
-  drawRoundedRect(ctx, x - padW / 2, sy - padH / 2, padW, padH, 7);
-  ctx.stroke();
-
-  ctx.fillStyle = isBlackout ? '#fef3c7' : '#fef08a';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, x, sy);
-  ctx.restore();
+    if (sighting.clueType === 'explicit' && sighting.otherPlayerId) {
+      drawExplicitPfpClue(
+        ctx,
+        px,
+        py,
+        sighting.otherDisplayName,
+        sighting.tick,
+        avatarCache?.get(sighting.otherPlayerId),
+        radius,
+        INK.crimson
+      );
+    } else {
+      drawImplicitSilhouetteClue(
+        ctx,
+        px,
+        py,
+        sighting.count,
+        sighting.tick,
+        radius - 1,
+        sighting.source === 'wall_audio'
+      );
+    }
+  }
 }
 
-function drawWitnessHalo(
-  ctx: SKRSContext2D,
-  x: number,
-  y: number,
-  label: string,
-  stackIndex: number
-): void {
-  const sy = y - 46 - stackIndex * 24;
-  ctx.save();
-
-  // Concentric Red Witness Halo
-  ctx.strokeStyle = 'rgba(239, 68, 68, 0.45)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(x, y, 28, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#ef4444';
-  ctx.lineWidth = 3;
-  ctx.shadowColor = '#ef4444';
-  ctx.shadowBlur = 12;
-  ctx.beginPath();
-  ctx.arc(x, y, 16, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.fillStyle = '#ef4444';
-  ctx.beginPath();
-  ctx.arc(x, y, 6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.shadowBlur = 0;
-
-  // Bold red witness badge
-  ctx.font = 'bold 12px sans-serif';
-  const w = ctx.measureText(label).width + 16;
-  const h = 23;
-  ctx.fillStyle = 'rgba(127, 29, 29, 0.96)';
-  drawRoundedRect(ctx, x - w / 2, sy - h / 2, w, h, 7);
-  ctx.fill();
-
-  ctx.strokeStyle = '#f87171';
-  ctx.lineWidth = 1.75;
-  drawRoundedRect(ctx, x - w / 2, sy - h / 2, w, h, 7);
-  ctx.stroke();
-
-  ctx.fillStyle = '#fee2e2';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, x, sy);
-  ctx.restore();
+async function encodeCanvas(canvas: Canvas, format: 'webp' | 'png'): Promise<Buffer> {
+  if (format === 'png') {
+    return canvas.encode('png');
+  }
+  return canvas.encode('webp', 86);
 }
 
 /**
- * Layer 1: Public Map (Dashboard Embed)
- * Shows macro prison layout, Corpse TKP marker (if any), and Sector Blackout / Task Anomaly markers.
+ * Layer 1: Public Map (Dashboard Embed — 3-Floor Diegetic Folio)
+ * Shows macro layout, crimson wax-cross Corpse TKP, and charcoal-hatched Blackout/Anomaly marks.
  * Shows ZERO player routes or sightings.
  */
 export async function renderPublicMap(
@@ -419,272 +628,260 @@ export async function renderPublicMap(
   intel: PublicIntel,
   options: RenderMapOptions = {}
 ): Promise<Buffer> {
-  const canvas = await createDimmedBaseCanvas(map, options);
+  const canvas = await createDiegeticFolioCanvas(map, options);
   const ctx = canvas.getContext('2d');
   const nodeMap = getNodeMap(map);
 
-  const title = `${options.themeTitle ?? 'LOCKSTEP'} — Peta Publik (Hari ${intel.round})`;
-  const sub =
+  const leftTitle = `${options.themeTitle ?? 'LOCKSTEP'} — Peta Publik (Hari ${intel.round})`;
+  const rightNote =
     intel.deaths.length > 0
-      ? `Ditemukan ${intel.deaths.length} korban semalam • Progres Tugas: ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`
+      ? `${intel.deaths.length} korban ditemukan · Tugas ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`
       : intel.noKillNight
-        ? `Malam 1 (Tanpa Eliminasi) • Progres Tugas: ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`
-        : `Tidak ada korban jiwa semalam • Progres Tugas: ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`;
+        ? `Malam 1 (Tanpa Eliminasi) · Tugas ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`
+        : `Nihil korban semalam · Tugas ${intel.taskProgress.completedTotal}/${intel.taskProgress.targetTotal}`;
 
-  drawHeaderBar(ctx, map.width, title, sub, '#38bdf8');
+  drawFolioMarginHeader(ctx, leftTitle, rightNote);
 
-  // Active blackout sectors (from previous night's abandoned tasks)
   for (const nodeId of intel.activeBlackoutNodeIds) {
     const node = nodeMap.get(nodeId);
-    if (node) drawBlackoutOverlay(ctx, node, 'BLACKOUT AKTIF');
+    if (!node) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'sektor gelap');
   }
 
-  // New Amber Flag anomalies (will blackout next night)
   for (const nodeId of intel.systemAnomalyNodeIds) {
     if (intel.activeBlackoutNodeIds.includes(nodeId)) continue;
     const node = nodeMap.get(nodeId);
-    if (node) drawBlackoutOverlay(ctx, node, 'ANOMALI (BESOK GELAP)');
+    if (!node) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'anomali (gelap besok)');
   }
 
-  // Corpse markers (TKP)
+  // Wax-seal dried-blood cross (`×`) at each corpse TKP
   for (const death of intel.deaths) {
     const node = nodeMap.get(death.roomId);
     if (!node) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    const s = pos.scale;
+
+    drawInkWashHalo(ctx, pos.x, pos.y, 44 * s, [158, 42, 43], 0.42);
 
     ctx.save();
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 4;
-    ctx.shadowColor = '#ef4444';
-    ctx.shadowBlur = 14;
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = INK.waxRed;
+    ctx.lineWidth = Math.max(3, 4.5 * s);
+    ctx.lineCap = 'round';
+    const arm = 14 * s;
     ctx.beginPath();
-    ctx.arc(node.x, node.y, 44, 0, Math.PI * 2);
+    ctx.moveTo(pos.x - arm, pos.y - arm);
+    ctx.lineTo(pos.x + arm, pos.y + arm);
+    ctx.moveTo(pos.x + arm, pos.y - arm);
+    ctx.lineTo(pos.x - arm, pos.y + arm);
     ctx.stroke();
-    ctx.shadowBlur = 0;
-
-    // Crosshair X inside ring
-    ctx.strokeStyle = '#fca5a5';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(node.x - 10, node.y - 44);
-    ctx.lineTo(node.x + 10, node.y - 24);
-    ctx.moveTo(node.x + 10, node.y - 44);
-    ctx.lineTo(node.x - 10, node.y - 24);
-    ctx.stroke();
-
-    const label = `TKP • ${death.victimName}`;
-    ctx.font = 'bold 13px sans-serif';
-    const w = ctx.measureText(label).width + 20;
-    const h = 24;
-    ctx.fillStyle = '#991b1b';
-    drawRoundedRect(ctx, node.x - w / 2, node.y + 34, w, h, 7);
-    ctx.fill();
-    ctx.strokeStyle = '#f87171';
-    ctx.lineWidth = 1.5;
-    drawRoundedRect(ctx, node.x - w / 2, node.y + 34, w, h, 7);
-    ctx.stroke();
-
-    ctx.fillStyle = '#fef2f2';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, node.x, node.y + 46);
     ctx.restore();
+
+    drawDiegeticText(ctx, `× TKP: ${death.victimName}`, pos.x, pos.y + 24 * s, {
+      font: `bold ${s >= 0.9 ? 13 : 11}px Georgia, "Times New Roman", serif`,
+      color: INK.crimson
+    });
   }
 
-  drawLegendBar(ctx, map.width, map.height, [
-    { color: '#ef4444', label: 'Lokasi Korban (TKP)' },
-    { color: '#f59e0b', label: 'Anomali / Blackout Sektor' },
-    { color: '#38bdf8', label: 'Persimpangan Utama (Chokepoint)' }
-  ]);
-
-  return canvas.encode('png');
+  return encodeCanvas(canvas, options.format ?? 'webp');
 }
 
 /**
- * Layer 2: Good Player Personal Map (Raw Intel — Ephemeral)
- * Draws player's own directional route, tick badges, and encounter pins (or silhouettes in blackout).
+ * Layer 2: Good Player Personal Folio (Raw Intel — Ephemeral)
+ * Draws hand-sketched crimson/charcoal ink route across all 3 floors, Explicit PFP+Name
+ * sightings, and Implicit blank-silhouette audio clues (without names).
  */
 export async function renderGoodPersonalMap(
   map: MapDefinition,
   intel: GoodPersonalIntel,
   options: RenderMapOptions = {}
 ): Promise<Buffer> {
-  const canvas = await createDimmedBaseCanvas(map, options);
+  const canvas = await createDiegeticFolioCanvas(map, options);
   const ctx = canvas.getContext('2d');
   const nodeMap = getNodeMap(map);
+  const edgeLookup = buildEdgeLookup(map);
 
   const playerLabel = options.playerDisplayName ?? intel.playerId;
-  const title = `Peta Pribadi: ${playerLabel} (Malam ${intel.round})`;
-  const subtitle = `Rute pribadi & perpapasan • Total melihat ${intel.sightings.length} kejadian`;
-  drawHeaderBar(ctx, map.width, title, subtitle, '#22d3ee');
+  const explicitCount = intel.sightings.filter((s) => s.clueType === 'explicit').length;
+  const implicitCount = intel.sightings.filter((s) => s.clueType === 'implicit').length;
+
+  drawFolioMarginHeader(
+    ctx,
+    `Catatan Investigasi: ${playerLabel} (Malam ${intel.round})`,
+    `Terlihat: ${explicitCount} · Terdengar: ${implicitCount} · Garis tinta = rutemu`
+  );
 
   for (const nodeId of intel.activeBlackoutNodeIds) {
     const node = nodeMap.get(nodeId);
-    if (node) drawBlackoutOverlay(ctx, node, 'BLACKOUT');
+    if (!node) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'gelap');
   }
 
-  // Own neon cyan route
-  drawRoutePath(ctx, intel.path, nodeMap, '#22d3ee', 5.5, false);
-  drawTickBadgesForPath(ctx, intel.path, nodeMap, '#0891b2', '#ecfeff');
+  // Own sketched dried-blood / deep crimson ink path
+  drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.6, false);
 
-  // Waypoint tags (anchored cleanly below room plate so top stays clear for Blackout/Tick badges)
-  const startNode = nodeMap.get(intel.path.startRoomId);
-  if (startNode) {
-    drawWaypointTag(ctx, startNode, 'MULAI', '#1e293b', '#7dd3fc', 34);
-  }
+  // Subtle waypoint serif annotations
   const taskWp = intel.path.waypoints.find((w) => w.kind === 'task');
   if (taskWp) {
-    const taskNode = nodeMap.get(taskWp.roomId);
-    if (taskNode) {
-      drawWaypointTag(ctx, taskNode, 'TUGAS OK', '#065f46', '#a7f3d0', 34);
+    const n = nodeMap.get(taskWp.roomId);
+    if (n) {
+      const p = projectToFolio(map, n.floor, n.x, n.y);
+      drawDiegeticText(ctx, 'tugas selesai', p.x, p.y + (n.floor === '1F' ? 18 : 13), {
+        font: `italic bold ${n.floor === '1F' ? 11 : 9}px Georgia, "Times New Roman", serif`,
+        color: INK.verdigris
+      });
     }
   }
-  const standbyNode = nodeMap.get(intel.path.standbyRoomId);
-  if (standbyNode) {
-    drawWaypointTag(ctx, standbyNode, 'STANDBY', '#0e7490', '#ecfeff', 34);
-  }
 
-  // Sighting pins
-  const stackCounts = new Map<string, number>();
-  for (const sighting of intel.sightings) {
-    const coords = resolveMarkerCoords(nodeMap, sighting.kind, sighting.nodeId, sighting.edge);
-    if (!coords) continue;
-    const locKey = `${Math.round(coords.x)}_${Math.round(coords.y)}`;
-    const idx = stackCounts.get(locKey) ?? 0;
-    stackCounts.set(locKey, idx + 1);
+  // Explicit PFP+Name & Implicit Blank Silhouette Clues
+  drawSightingsOnFolio(ctx, map, nodeMap, edgeLookup, intel.sightings, options.avatarCache);
 
-    const prefix = sighting.kind === 'edge_swap' ? 'Papasan' : 'Bertemu';
-    const text = sighting.obscuredByBlackout
-      ? `T${sighting.tick} • ? ${sighting.otherDisplayName}`
-      : `T${sighting.tick} • ${prefix} ${sighting.otherDisplayName}`;
-    drawSightingMarker(
-      ctx,
-      coords.x,
-      coords.y,
-      text,
-      sighting.obscuredByBlackout,
-      sighting.kind === 'same_node',
-      idx
-    );
-  }
-
-  drawLegendBar(ctx, map.width, map.height, [
-    { color: '#22d3ee', label: 'Rute Pergerakanmu (T0..TN)' },
-    { color: '#facc15', label: 'Titik Pertemuan / Papasan Koridor' },
-    { color: '#f59e0b', label: 'Sektor Blackout (Siluet)' }
-  ]);
-
-  return canvas.encode('png');
+  return encodeCanvas(canvas, options.format ?? 'webp');
 }
 
 /**
- * Layer 3: Evil Player Tactical Map ("Cheat Sheet" — Ephemeral)
- * Highlights Green Safe Alibi Zones (0 visitors), Crimson real route, Teammates,
- * and Red Witness Halos showing ONLY alive Good players who witnessed this Evil player.
+ * Layer 3: Evil Player Tactical Folio ("Cheat Sheet" — Ephemeral)
+ * Muted verdigris ink wash for Safe Alibi Zones (0 visitors), dried-blood real route,
+ * sepia dashed teammate paths, and wax-seal crimson ink-wash Witness Halos
+ * distinguishing Explicit witnesses (name leaked!) vs Implicit audio witnesses.
  */
 export async function renderEvilTacticalMap(
   map: MapDefinition,
   intel: EvilTacticalIntel,
   options: RenderMapOptions = {}
 ): Promise<Buffer> {
-  const canvas = await createDimmedBaseCanvas(map, options);
+  const canvas = await createDiegeticFolioCanvas(map, options);
   const ctx = canvas.getContext('2d');
   const nodeMap = getNodeMap(map);
+  const edgeLookup = buildEdgeLookup(map);
 
   const playerLabel = options.playerDisplayName ?? intel.playerId;
-  const title = `Peta Taktis Pelaku: ${playerLabel} (Malam ${intel.round})`;
-  const witnessCount = intel.witnessAlerts.length;
-  const safeCount = intel.safeAlibiZones.emptyNodeIds.length;
-  const subtitle = `Saksi Hidup: ${witnessCount} • Zona Alibi Kosong (Hijau): ${safeCount} ruang`;
-  drawHeaderBar(ctx, map.width, title, subtitle, '#f43f5e');
+  const explicitWitnesses = intel.witnessAlerts.filter((w) => w.clueType === 'explicit').length;
+  const implicitWitnesses = intel.witnessAlerts.filter((w) => w.clueType === 'implicit').length;
 
-  // 1. GREEN SAFE ALIBI ZONES (empty corridors + empty rooms with 0 visitors)
-  ctx.save();
-  for (const [u, v] of intel.safeAlibiZones.emptyEdges) {
-    const from = nodeMap.get(u);
-    const to = nodeMap.get(v);
-    if (!from || !to) continue;
-    ctx.strokeStyle = 'rgba(16, 185, 129, 0.55)';
-    ctx.lineWidth = 6;
-    ctx.setLineDash([8, 6]);
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
+  drawFolioMarginHeader(
+    ctx,
+    `Peta Taktis Pelaku: ${playerLabel} (Malam ${intel.round})`,
+    `Saksi Langsung: ${explicitWitnesses} · Hanya Dengar: ${implicitWitnesses} · Alibi Hijau Pudar: ${intel.safeAlibiZones.emptyNodeIds.length} ruang`
+  );
 
+  // 1. Muted Sage/Verdigris watercolor ink wash on Safe Alibi Zones (0 visitors all night)
   for (const roomId of intel.safeAlibiZones.emptyNodeIds) {
     const node = nodeMap.get(roomId);
     if (!node) continue;
-    const w = 158;
-    const h = 72;
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
-    drawRoundedRect(ctx, node.x - w / 2, node.y - h / 2, w, h, 12);
-    ctx.fill();
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    const s = pos.scale;
+    drawInkWashHalo(ctx, pos.x, pos.y, 40 * s, [63, 106, 88], 0.34);
 
-    ctx.strokeStyle = '#10b981';
-    ctx.lineWidth = 2.5;
-    drawRoundedRect(ctx, node.x - w / 2, node.y - h / 2, w, h, 12);
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = INK.verdigris;
+    ctx.globalAlpha = 0.65;
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, 24 * s, 0, Math.PI * 2);
     ctx.stroke();
-
-    drawWaypointTag(ctx, node, 'ALIBI AMAN (KOSONG)', '#065f46', '#a7f3d0', 36);
+    ctx.setLineDash([]);
+    ctx.restore();
   }
-  ctx.restore();
 
-  // Active blackout overlays
   for (const nodeId of intel.activeBlackoutNodeIds) {
     const node = nodeMap.get(nodeId);
-    if (node) drawBlackoutOverlay(ctx, node, 'BLACKOUT');
+    if (!node) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    drawBlackoutInkHatch(ctx, pos.x, pos.y, pos.scale, 'gelap');
   }
 
-  // 2. Teammate routes & standby pins (violet dashed)
+  // 2. Teammate routes in muted sepia dashed ink
   for (const mate of intel.teammates) {
-    drawRoutePath(ctx, mate.path, nodeMap, '#c084fc', 3.5, true);
+    drawDiegeticRoute(ctx, map, mate.path, nodeMap, edgeLookup, INK.sepia, 2.5, true);
     const mateRoom = nodeMap.get(mate.standbyRoomId);
     if (mateRoom) {
-      drawWaypointTag(ctx, mateRoom, `REKAN: ${mate.displayName}`, '#581c87', '#f3e8ff', 36);
+      const p = projectToFolio(map, mateRoom.floor, mateRoom.x, mateRoom.y);
+      drawDiegeticText(ctx, `Rekan: ${mate.displayName}`, p.x, p.y + (mateRoom.floor === '1F' ? 20 : 14), {
+        font: `italic bold ${mateRoom.floor === '1F' ? 11 : 9}px Georgia, "Times New Roman", serif`,
+        color: INK.sepia
+      });
     }
   }
 
-  // 3. Killer's real route (crimson neon)
-  drawRoutePath(ctx, intel.path, nodeMap, '#f43f5e', 5.5, false);
-  drawTickBadgesForPath(ctx, intel.path, nodeMap, '#be123c', '#ffe4e6');
+  // 3. Killer's own real route in deep dried-blood crimson ink
+  drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.8, false);
 
   const killWp = intel.path.waypoints.find((w) => w.kind === 'kill_site');
   if (killWp) {
-    const killNode = nodeMap.get(killWp.roomId);
-    if (killNode) {
-      const tag = intel.killSummary?.blocked ? 'CEGAT (TERTANGKIS)' : 'LOKASI CEGAT';
-      drawWaypointTag(ctx, killNode, tag, '#881337', '#fecdd3', 36);
+    const n = nodeMap.get(killWp.roomId);
+    if (n) {
+      const p = projectToFolio(map, n.floor, n.x, n.y);
+      drawDiegeticText(
+        ctx,
+        intel.killSummary?.blocked ? '× cegat tertangkis' : '× lokasi cegat',
+        p.x,
+        p.y + (n.floor === '1F' ? 20 : 14),
+        {
+          font: `bold ${n.floor === '1F' ? 12 : 10}px Georgia, "Times New Roman", serif`,
+          color: INK.waxRed
+        }
+      );
     }
   }
 
-  const standbyNode = nodeMap.get(intel.path.standbyRoomId);
-  if (standbyNode) {
-    drawWaypointTag(ctx, standbyNode, 'STANDBY ALIBI', '#9f1239', '#ffe4e6', 36);
-  }
-
-  // 4. RED WITNESS HALOS (ONLY alive Good players who actually saw this Evil player)
+  // 4. Witness Halos (Wax-seal red wash for Explicit witnesses; muted brass dashed ring for Implicit audio witnesses)
   const stackCounts = new Map<string, number>();
   for (const witness of intel.witnessAlerts) {
-    const coords = resolveMarkerCoords(nodeMap, witness.kind, witness.nodeId, witness.edge);
+    const coords = resolveSightingFolioCoords(
+      map,
+      nodeMap,
+      edgeLookup,
+      witness.kind,
+      witness.nodeId,
+      witness.edge
+    );
     if (!coords) continue;
-    const locKey = `${Math.round(coords.x)}_${Math.round(coords.y)}`;
+
+    const locKey = `${Math.round(coords.x / 22)}_${Math.round(coords.y / 22)}`;
     const idx = stackCounts.get(locKey) ?? 0;
     stackCounts.set(locKey, idx + 1);
 
-    const tag = witness.obscuredByBlackout
-      ? `SAKSI [SILUET]: ${witness.witnessDisplayName} (T${witness.tick})`
-      : `SAKSI: ${witness.witnessDisplayName} (T${witness.tick})`;
-    drawWitnessHalo(ctx, coords.x, coords.y, tag, idx);
+    const is1F = coords.scale >= 0.9;
+    const radius = is1F ? 16 : 12;
+    const offsetX = idx === 0 ? 0 : (idx % 2 === 1 ? 1 : -1) * (radius * 3.8 * Math.ceil(idx / 2));
+    const px = coords.x + offsetX;
+    const py = coords.y - (is1F ? 22 : 15);
+
+    if (witness.clueType === 'explicit') {
+      drawInkWashHalo(ctx, px, py, radius * 2.4, [185, 28, 28], 0.42);
+      drawExplicitPfpClue(
+        ctx,
+        px,
+        py,
+        witness.witnessDisplayName,
+        witness.tick,
+        options.avatarCache?.get(witness.witnessPlayerId),
+        radius,
+        INK.waxRed,
+        'Saksi:'
+      );
+    } else {
+      drawInkWashHalo(ctx, px, py, radius * 1.9, [148, 107, 53], 0.30);
+      drawExplicitPfpClue(
+        ctx,
+        px,
+        py,
+        witness.witnessDisplayName,
+        witness.tick,
+        options.avatarCache?.get(witness.witnessPlayerId),
+        radius - 1,
+        INK.brass,
+        'Dengar:'
+      );
+    }
   }
 
-  drawLegendBar(ctx, map.width, map.height, [
-    { color: '#f43f5e', label: 'Rute Aslimu' },
-    { color: '#ef4444', label: 'Halo Saksi Merah (Melihatmu!)' },
-    { color: '#10b981', label: 'Zona Alibi Aman (0 Pengunjung)' },
-    { color: '#c084fc', label: 'Rekan Pelaku' }
-  ]);
-
-  return canvas.encode('png');
+  return encodeCanvas(canvas, options.format ?? 'webp');
 }

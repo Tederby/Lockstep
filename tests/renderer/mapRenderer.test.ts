@@ -20,20 +20,20 @@ function makePlayer(id: string, name: string, role: PlayerState['role'], room: s
   };
 }
 
-describe('Asymmetric Map Renderer & RoundRenderCache', () => {
-  it('pre-renders public, good, and evil PNG buffers under 450 KB each', async () => {
+describe('Diegetic 3-Floor Folio Renderer & RoundRenderCache', () => {
+  it('pre-renders public, good, and evil WebP folio buffers under 450 KB each', async () => {
     const map = loadDefaultMap();
     const players: Record<string, PlayerState> = {
-      g1: makePlayer('g1', 'Alya', 'civilian', 'cell_block'),
-      g2: makePlayer('g2', 'Bima', 'analyst', 'courtroom_lift'),
-      v1: makePlayer('v1', 'Citra', 'civilian', 'dining_hall'),
-      k1: makePlayer('k1', 'Eka', 'killer', 'atelier')
+      g1: makePlayer('g1', 'Alya', 'civilian', 'f1_entrance_hall'),
+      g2: makePlayer('g2', 'Bima', 'analyst', 'f1_shower'),
+      v1: makePlayer('v1', 'Citra', 'civilian', 'f2_library'),
+      k1: makePlayer('k1', 'Eka', 'killer', 'b1f_cell_block')
     };
     const intents: Record<string, NightIntent> = {
-      g1: { playerId: 'g1', standbyRoomId: 'main_corridor' },
-      g2: { playerId: 'g2', standbyRoomId: 'courtroom_lift' },
-      v1: { playerId: 'v1', standbyRoomId: 'infirmary' },
-      k1: { playerId: 'k1', standbyRoomId: 'dining_hall', killTargetId: 'v1' }
+      g1: { playerId: 'g1', standbyRoomId: 'f1_lounge' },
+      g2: { playerId: 'g2', standbyRoomId: 'f1_shower' },
+      v1: { playerId: 'v1', standbyRoomId: 'f2_library' },
+      k1: { playerId: 'k1', standbyRoomId: 'f2_atelier', killTargetId: 'v1' }
     };
 
     const simulation = simulateNight({
@@ -51,9 +51,10 @@ describe('Asymmetric Map Renderer & RoundRenderCache', () => {
     });
 
     const cache = new RoundRenderCache();
-    await cache.preRenderRound(map, simulation, players);
+    await cache.preRenderRound(map, simulation, players, { format: 'webp' });
 
-    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const riffHeader = Buffer.from('RIFF');
+    const webpTag = Buffer.from('WEBP');
     const pub = cache.getPublicMap();
     const good = cache.getPlayerMap('g1');
     const evil = cache.getPlayerMap('k1');
@@ -65,8 +66,9 @@ describe('Asymmetric Map Renderer & RoundRenderCache', () => {
     expect(deadVictim).toBeNull();
 
     for (const buf of [pub!, good!, evil!]) {
-      expect(buf.subarray(0, 4).equals(pngHeader)).toBe(true);
-      expect(buf.byteLength).toBeGreaterThan(10_000);
+      expect(buf.subarray(0, 4).equals(riffHeader)).toBe(true);
+      expect(buf.subarray(8, 12).equals(webpTag)).toBe(true);
+      expect(buf.byteLength).toBeGreaterThan(15_000);
       expect(buf.byteLength).toBeLessThan(MAX_RECOMMENDED_BUFFER_BYTES);
     }
 

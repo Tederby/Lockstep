@@ -1,163 +1,223 @@
 import { existsSync } from 'node:fs';
-import { createCanvas, loadImage, type Canvas, type SKRSContext2D } from '@napi-rs/canvas';
-import type { MapDefinition } from '../engine/types.js';
-import { getNodeMap } from '../engine/graph.js';
+import { resolve } from 'node:path';
+import { createCanvas, loadImage, type Canvas, type Image, type SKRSContext2D } from '@napi-rs/canvas';
+import type { FloorId, MapDefinition, MapNode } from '../engine/types.js';
 
-export interface BaseMapOptions {
-  baseMapPath?: string;
-  dimAlpha?: number;
-}
+export const FOLIO_WIDTH = 1280;
+export const FOLIO_HEIGHT = 968;
 
-function drawRoundedRect(
-  ctx: SKRSContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-): void {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
+export interface FloorPanelRect {
+  floor: FloorId;
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 /**
- * Generates a crisp dark-blueprint Prison Manor floorplan matching the JSON topology
- * when a custom base PNG is not provided, then applies a ~35% darkening layer
- * so neon vector overlays remain readable on mobile screens.
+ * 3-Floor Composite Investigation Folio layout (Option B):
+ * - Top full-width hero panel: 1F (Lantai 1 & Halaman Luar)
+ * - Bottom-left panel: B1F (Bawah Tanah)
+ * - Bottom-right panel: 2F (Lantai 2)
+ * Preserves the exact 1050x496 aspect ratio of all three cropped Manosaba floorplans.
  */
-export async function createDimmedBaseCanvas(
+export const FLOOR_PANELS: Record<FloorId, FloorPanelRect> = {
+  '1F': { floor: '1F', title: 'I. Lantai Satu & Halaman', x: 40, y: 66, w: 1200, h: 567 },
+  B1F: { floor: 'B1F', title: 'II. Bawah Tanah (B1F)', x: 40, y: 668, w: 588, h: 278 },
+  '2F': { floor: '2F', title: 'III. Lantai Dua (2F)', x: 652, y: 668, w: 588, h: 278 }
+};
+
+export interface BaseMapOptions {
+  /** Optional custom directory/override for floor assets. */
+  floorAssetOverrides?: Partial<Record<FloorId, string>>;
+  /** Optional custom single base path (kept for backwards compatibility). */
+  baseMapPath?: string;
+}
+
+const floorImageMemo = new Map<string, Image>();
+
+async function loadCachedImage(filePath: string): Promise<Image | null> {
+  const abs = resolve(process.cwd(), filePath);
+  const existing = floorImageMemo.get(abs);
+  if (existing) return existing;
+  if (!existsSync(abs)) return null;
+  const img = await loadImage(abs);
+  floorImageMemo.set(abs, img);
+  return img;
+}
+
+/**
+ * Projects floor-local coordinates (from the 1050x496 cropped asset) onto the 1280x968 folio.
+ */
+export function projectToFolio(
+  map: MapDefinition,
+  floor: FloorId,
+  localX: number,
+  localY: number
+): { x: number; y: number; scale: number } {
+  const panel = FLOOR_PANELS[floor];
+  const sx = panel.w / map.width;
+  const sy = panel.h / map.height;
+  return {
+    x: panel.x + localX * sx,
+    y: panel.y + localY * sy,
+    scale: (sx + sy) / 2
+  };
+}
+
+/**
+ * Draws soft feathered parchment-toned serif text directly onto the paper (zero boxed pills).
+ */
+export function drawDiegeticText(
+  ctx: SKRSContext2D,
+  text: string,
+  x: number,
+  y: number,
+  options: {
+    font: string;
+    color?: string;
+    haloColor?: string;
+    align?: SKRSContext2D['textAlign'];
+    baseline?: SKRSContext2D['textBaseline'];
+    alpha?: number;
+  }
+): void {
+  ctx.save();
+  ctx.globalAlpha = options.alpha ?? 0.92;
+  ctx.font = options.font;
+  ctx.textAlign = options.align ?? 'center';
+  ctx.textBaseline = options.baseline ?? 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = options.haloColor ?? 'rgba(218, 208, 196, 0.85)';
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = options.color ?? '#221b17';
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function drawParchmentBackground(ctx: SKRSContext2D): void {
+  // Warm aged Manosaba parchment sheet matching the exact hue of the cropped floorplans
+  const grad = ctx.createRadialGradient(
+    FOLIO_WIDTH * 0.5,
+    FOLIO_HEIGHT * 0.48,
+    120,
+    FOLIO_WIDTH * 0.5,
+    FOLIO_HEIGHT * 0.5,
+    FOLIO_WIDTH * 0.72
+  );
+  grad.addColorStop(0, '#c2b8ae');
+  grad.addColorStop(0.7, '#b4a99e');
+  grad.addColorStop(1, '#988c80');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, FOLIO_WIDTH, FOLIO_HEIGHT);
+
+  // Subtle vertical book-fold shadow along center spine
+  const spine = ctx.createLinearGradient(FOLIO_WIDTH * 0.5 - 24, 0, FOLIO_WIDTH * 0.5 + 24, 0);
+  spine.addColorStop(0, 'rgba(28, 22, 18, 0)');
+  spine.addColorStop(0.5, 'rgba(28, 22, 18, 0.14)');
+  spine.addColorStop(1, 'rgba(28, 22, 18, 0)');
+  ctx.fillStyle = spine;
+  ctx.fillRect(FOLIO_WIDTH * 0.5 - 24, 0, 48, FOLIO_HEIGHT);
+
+  // Delicate double-ink folio border frame (charcoal/sepia)
+  ctx.save();
+  ctx.strokeStyle = 'rgba(62, 48, 38, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(16, 14, FOLIO_WIDTH - 32, FOLIO_HEIGHT - 28);
+  ctx.strokeStyle = 'rgba(62, 48, 38, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(21, 19, FOLIO_WIDTH - 42, FOLIO_HEIGHT - 38);
+  ctx.restore();
+}
+
+function drawFallbackFloorSketch(
+  ctx: SKRSContext2D,
+  map: MapDefinition,
+  panel: FloorPanelRect
+): void {
+  ctx.save();
+  ctx.fillStyle = 'rgba(182, 171, 160, 0.65)';
+  ctx.fillRect(panel.x, panel.y, panel.w, panel.h);
+
+  const floorNodes = map.nodes.filter((n) => n.floor === panel.floor);
+  const byId = new Map<string, MapNode>(floorNodes.map((n) => [n.id, n]));
+
+  ctx.strokeStyle = 'rgba(72, 56, 44, 0.45)';
+  ctx.lineWidth = 2;
+  for (const edge of map.edges) {
+    const a = byId.get(edge.from);
+    const b = byId.get(edge.to);
+    if (!a || !b) continue;
+    const pa = projectToFolio(map, panel.floor, a.x, a.y);
+    const pb = projectToFolio(map, panel.floor, b.x, b.y);
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    for (const [wx, wy] of edge.waypoints ?? []) {
+      const pw = projectToFolio(map, panel.floor, wx, wy);
+      ctx.lineTo(pw.x, pw.y);
+    }
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Builds the 3-floor composite Manosaba aged-parchment dossier canvas with dynamically
+ * drawn serif room labels (not burned into the base floorplan images).
+ */
+export async function createDiegeticFolioCanvas(
   map: MapDefinition,
   options: BaseMapOptions = {}
 ): Promise<Canvas> {
-  const { baseMapPath, dimAlpha = 0.35 } = options;
-  const canvas = createCanvas(map.width, map.height);
+  const canvas = createCanvas(FOLIO_WIDTH, FOLIO_HEIGHT);
   const ctx = canvas.getContext('2d');
 
-  if (baseMapPath && existsSync(baseMapPath)) {
-    const img = await loadImage(baseMapPath);
-    ctx.drawImage(img, 0, 0, map.width, map.height);
-    // Apply ~35% dim overlay for high neon contrast
-    ctx.fillStyle = `rgba(7, 11, 20, ${dimAlpha})`;
-    ctx.fillRect(0, 0, map.width, map.height);
-    return canvas;
-  }
+  drawParchmentBackground(ctx);
 
-  // Programmatic Dark-Blueprint Prison Manor Fallback
-  const grad = ctx.createRadialGradient(
-    map.width * 0.5,
-    map.height * 0.5,
-    80,
-    map.width * 0.5,
-    map.height * 0.5,
-    map.width * 0.65
-  );
-  grad.addColorStop(0, '#131d33');
-  grad.addColorStop(1, '#090e1a');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, map.width, map.height);
+  const panels: FloorPanelRect[] = [FLOOR_PANELS['1F'], FLOOR_PANELS['B1F'], FLOOR_PANELS['2F']];
 
-  // Blueprint grid
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.065)';
-  ctx.lineWidth = 1;
-  const gridStep = 40;
-  for (let x = 0; x <= map.width; x += gridStep) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, map.height);
-    ctx.stroke();
-  }
-  for (let y = 0; y <= map.height; y += gridStep) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(map.width, y);
-    ctx.stroke();
-  }
+  for (const panel of panels) {
+    const assetPath =
+      options.floorAssetOverrides?.[panel.floor] ?? map.floorAssets?.[panel.floor];
+    const img = assetPath ? await loadCachedImage(assetPath) : null;
 
-  // Outer Manor perimeter frame
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
-  ctx.lineWidth = 2;
-  drawRoundedRect(ctx, 48, 76, map.width - 96, map.height - 144, 18);
-  ctx.stroke();
+    if (img) {
+      ctx.drawImage(img, panel.x, panel.y, panel.w, panel.h);
+    } else {
+      drawFallbackFloorSketch(ctx, map, panel);
+    }
 
-  // Corridors (double-lined architectural hallways along every map edge)
-  const nodeMap = getNodeMap(map);
-  for (const edge of map.edges) {
-    const from = nodeMap.get(edge.from);
-    const to = nodeMap.get(edge.to);
-    if (!from || !to) continue;
-
-    // Outer corridor casing
-    ctx.strokeStyle = 'rgba(71, 85, 105, 0.52)';
-    ctx.lineWidth = 16;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-
-    // Inner corridor floor
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
-    ctx.lineWidth = 10;
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-
-    // Subtle blueprint centerline
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
+    // Thin sepia ink frame around each floorplan plate
+    ctx.save();
+    ctx.strokeStyle = 'rgba(58, 45, 36, 0.58)';
     ctx.lineWidth = 1.5;
-    ctx.setLineDash([6, 6]);
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.strokeRect(panel.x, panel.y, panel.w, panel.h);
+    ctx.restore();
+
+    // Etched classic serif floor caption right above the plate (no pill / no dark bar)
+    drawDiegeticText(ctx, panel.title, panel.x + 2, panel.y - 12, {
+      font: 'italic bold 14px Georgia, "Times New Roman", serif',
+      color: '#3b2d23',
+      haloColor: 'rgba(205, 195, 184, 0.7)',
+      align: 'left'
+    });
   }
 
-  // Room plates
-  const roomW = 148;
-  const roomH = 62;
+  // Dynamically draw clean serif room labels (code-rendered over textless Manosaba assets)
   for (const node of map.nodes) {
-    const x = node.x - roomW / 2;
-    const y = node.y - roomH / 2;
-
-    ctx.fillStyle = node.isChokepoint ? '#18243d' : '#111a2e';
-    drawRoundedRect(ctx, x, y, roomW, roomH, 10);
-    ctx.fill();
-
-    ctx.strokeStyle = node.isChokepoint
-      ? 'rgba(56, 189, 248, 0.55)'
-      : 'rgba(148, 163, 184, 0.42)';
-    ctx.lineWidth = node.isChokepoint ? 2.5 : 1.75;
-    drawRoundedRect(ctx, x, y, roomW, roomH, 10);
-    ctx.stroke();
-
-    // Room label
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(node.name, node.x, node.y - 7);
-
-    // Wing subtitle
-    ctx.fillStyle = node.isChokepoint ? '#7dd3fc' : '#94a3b8';
-    ctx.font = '11px sans-serif';
-    const sub = node.isChokepoint ? `${node.wing} • Persimpangan` : node.wing;
-    ctx.fillText(sub, node.x, node.y + 13);
+    if (node.selectable === false) continue;
+    const pos = projectToFolio(map, node.floor, node.x, node.y);
+    const fontSize = node.floor === '1F' ? 13 : 11;
+    drawDiegeticText(ctx, node.shortLabel, pos.x, pos.y + (node.floor === '1F' ? 1 : 0), {
+      font: `bold ${fontSize}px Georgia, "Times New Roman", serif`,
+      color: node.isOutdoor ? '#4a3a2c' : '#261e19',
+      haloColor: 'rgba(210, 200, 188, 0.85)',
+      alpha: 0.82
+    });
   }
-
-  // Apply ~35% dim veil over the base schematic so active neon paths pop sharply on mobile
-  ctx.fillStyle = `rgba(6, 10, 18, ${dimAlpha})`;
-  ctx.fillRect(0, 0, map.width, map.height);
 
   return canvas;
 }

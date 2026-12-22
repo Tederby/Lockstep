@@ -5,11 +5,12 @@ import {
   renderPublicMap,
   type RenderMapOptions
 } from './mapRenderer.js';
+import type { AvatarCache } from './avatarCache.js';
 
 export const MAX_RECOMMENDED_BUFFER_BYTES = 450 * 1024; // 450 KB target for fast mobile loading
 
 /**
- * Per-round in-memory RAM cache for pre-rendered PNG buffers.
+ * Per-round in-memory RAM cache for pre-rendered 3-floor composite WebP/PNG buffers.
  * Enforces the Discord 3-second interaction latency invariant:
  * ALL buffers are generated during the Night -> Day transition and served directly from RAM.
  */
@@ -17,15 +18,17 @@ export class RoundRenderCache {
   private roundNumber: number | null = null;
   private publicBuffer: Buffer | null = null;
   private playerBuffers = new Map<string, Buffer>();
+  private format: 'webp' | 'png' = 'webp';
 
   public async preRenderRound(
     map: MapDefinition,
     simulation: NightSimulationResult,
     players: Record<string, PlayerState>,
-    options: Omit<RenderMapOptions, 'playerDisplayName'> = {}
+    options: Omit<RenderMapOptions, 'playerDisplayName'> & { avatarCache?: AvatarCache } = {}
   ): Promise<void> {
     this.clear();
     this.roundNumber = simulation.round;
+    this.format = options.format ?? 'webp';
 
     const tasks: Array<Promise<void>> = [];
 
@@ -58,6 +61,10 @@ export class RoundRenderCache {
     }
 
     await Promise.all(tasks);
+  }
+
+  public getFormat(): 'webp' | 'png' {
+    return this.format;
   }
 
   public getRound(): number | null {
