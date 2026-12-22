@@ -54,7 +54,7 @@ describe('Lockstep Game State Machine, Voting & Win Conditions', () => {
     const victim = getAlivePlayers(started).find((p) => p.faction === 'GOOD')!;
     started = submitNightIntent(
       started,
-      { playerId: killer.id, standbyRoomId: 'atelier', killTargetId: victim.id },
+      { playerId: killer.id, standbyRoomId: 'f2_atelier', killTargetId: victim.id },
       map
     );
     expect(started.nightIntents[killer.id]?.killTargetId).toBeUndefined();
@@ -102,7 +102,7 @@ describe('Lockstep Game State Machine, Voting & Win Conditions', () => {
     // Night 1: Medic protects otherGood
     state = submitNightIntent(
       state,
-      { playerId: medic.id, standbyRoomId: 'infirmary', protectTargetId: otherGood.id },
+      { playerId: medic.id, standbyRoomId: 'f1_infirmary', protectTargetId: otherGood.id },
       map
     );
     ({ state } = resolveNightPhase(state, map));
@@ -120,7 +120,7 @@ describe('Lockstep Game State Machine, Voting & Win Conditions', () => {
     // Night 2: Medic tries to protect otherGood again -> rejected by rule!
     let nextNight2 = submitNightIntent(
       night2,
-      { playerId: medic.id, standbyRoomId: 'infirmary', protectTargetId: otherGood.id },
+      { playerId: medic.id, standbyRoomId: 'f1_infirmary', protectTargetId: otherGood.id },
       map
     );
     expect(nextNight2.nightIntents[medic.id]?.protectTargetId).toBeUndefined();
@@ -128,7 +128,7 @@ describe('Lockstep Game State Machine, Voting & Win Conditions', () => {
     // Killer kills otherGood on Night 2 (1 Evil vs 2 Good left -> still continues to Day 2)
     nextNight2 = submitNightIntent(
       nextNight2,
-      { playerId: killer.id, standbyRoomId: 'dining_hall', killTargetId: otherGood.id },
+      { playerId: killer.id, standbyRoomId: 'f1_dining_hall', killTargetId: otherGood.id },
       map
     );
     const { state: day2 } = resolveNightPhase(nextNight2, map);

@@ -42,8 +42,10 @@ export function assignSelectiveTasks(
 
   const chosenPlayers = rng.shuffle(aliveGood).slice(0, assignCount);
   const assignments: Record<string, TaskAssignment> = {};
-  const nonHubNodes = map.nodes.filter((n) => n.id !== map.hubNodeId);
-  const candidatePool = nonHubNodes.length > 0 ? nonHubNodes : map.nodes;
+  const selectableNonHub = map.nodes.filter(
+    (n) => n.selectable !== false && n.id !== map.hubNodeId
+  );
+  const candidatePool = selectableNonHub.length > 0 ? selectableNonHub : map.nodes;
 
   for (const player of chosenPlayers) {
     const distinctRooms = candidatePool.filter((n) => n.id !== player.currentRoom);

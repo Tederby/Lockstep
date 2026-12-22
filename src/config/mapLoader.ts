@@ -1,5 +1,9 @@
 import rawMap from './map.json' with { type: 'json' };
-import type { MapDefinition } from '../engine/types.js';
+import type { MapDefinition, MapNode } from '../engine/types.js';
+
+export function getSelectableNodes(map: MapDefinition): MapNode[] {
+  return map.nodes.filter((n) => n.selectable !== false);
+}
 
 export function validateMapDefinition(map: MapDefinition): void {
   if (map.width <= 0 || map.height <= 0) {
@@ -9,25 +13,45 @@ export function validateMapDefinition(map: MapDefinition): void {
     throw new Error('Map must define at least one node');
   }
 
-  const nodeIds = new Set<string>();
+  const nodeMap = new Map<string, MapNode>();
   for (const node of map.nodes) {
-    if (nodeIds.has(node.id)) {
+    if (nodeMap.has(node.id)) {
       throw new Error(`Duplicate map node id: ${node.id}`);
     }
-    nodeIds.add(node.id);
+    nodeMap.set(node.id, node);
   }
 
-  if (!nodeIds.has(map.hubNodeId)) {
+  if (!nodeMap.has(map.hubNodeId)) {
     throw new Error(`Hub node "${map.hubNodeId}" does not exist in map nodes`);
   }
 
+  // Validate doorSightRoomIds & indoor-only wallAdjacentRoomIds references
+  for (const node of map.nodes) {
+    for (const targetId of node.doorSightRoomIds ?? []) {
+      if (!nodeMap.has(targetId)) {
+        throw new Error(`Node "${node.id}" doorSightRoomIds references unknown node: ${targetId}`);
+      }
+    }
+    for (const targetId of node.wallAdjacentRoomIds ?? []) {
+      const target = nodeMap.get(targetId);
+      if (!target) {
+        throw new Error(`Node "${node.id}" wallAdjacentRoomIds references unknown node: ${targetId}`);
+      }
+      if (node.isOutdoor || target.isOutdoor) {
+        throw new Error(
+          `Implicit wallAdjacentRoomIds is indoor-only, invalid pair: ${node.id} -> ${targetId}`
+        );
+      }
+    }
+  }
+
   const adj = new Map<string, Set<string>>();
-  for (const id of nodeIds) {
+  for (const id of nodeMap.keys()) {
     adj.set(id, new Set<string>());
   }
 
   for (const edge of map.edges) {
-    if (!nodeIds.has(edge.from) || !nodeIds.has(edge.to)) {
+    if (!nodeMap.has(edge.from) || !nodeMap.has(edge.to)) {
       throw new Error(`Edge references unknown node: ${edge.from} -> ${edge.to}`);
     }
     if (edge.from === edge.to) {
@@ -50,8 +74,8 @@ export function validateMapDefinition(map: MapDefinition): void {
     }
   }
 
-  if (visited.size !== nodeIds.size) {
-    const unreachable = [...nodeIds].filter((id) => !visited.has(id));
+  if (visited.size !== nodeMap.size) {
+    const unreachable = [...nodeMap.keys()].filter((id) => !visited.has(id));
     throw new Error(`Map graph is disconnected; unreachable nodes: ${unreachable.join(', ')}`);
   }
 }

@@ -1,6 +1,7 @@
 import type {
   AnalystReport,
   BlockedKill,
+  DirectionalClue,
   Encounter,
   MapDefinition,
   NightDeath,
@@ -149,7 +150,9 @@ export function simulateNight(input: SimulateNightInput): NightSimulationResult 
   const adjacency = buildAdjacency(map);
   const nodeLookup = getNodeMap(map);
   const blackoutSet = new Set<string>(activeBlackoutNodeIds);
-  const nonHubNodes = map.nodes.filter((n) => n.id !== map.hubNodeId);
+  const selectableNonHubNodes = map.nodes.filter(
+    (n) => n.selectable !== false && n.id !== map.hubNodeId
+  );
 
   const aliveOrder = playerOrder.filter((id) => {
     const p = players[id];
@@ -165,7 +168,7 @@ export function simulateNight(input: SimulateNightInput): NightSimulationResult 
       raw && nodeLookup.has(raw.standbyRoomId)
         ? raw.standbyRoomId
         : round === 1
-          ? rng.pick(nonHubNodes.length > 0 ? nonHubNodes : map.nodes).id
+          ? rng.pick(selectableNonHubNodes.length > 0 ? selectableNonHubNodes : map.nodes).id
           : player.currentRoom;
 
     resolvedIntents[playerId] = {
@@ -437,6 +440,104 @@ export function simulateNight(input: SimulateNightInput): NightSimulationResult 
     }
   }
 
+  // 6b. Directional Explicit (doorway line-of-sight) & Implicit (indoor wall-adjacent audio) clues.
+  const directionalClues: DirectionalClue[] = [];
+  let clueSeq = 0;
+
+  for (const observerId of aliveOrder) {
+    const obsPath = pathsByPlayer[observerId]!;
+    const obsLimit = obsPath.diedAtTick !== undefined ? obsPath.diedAtTick - 1 : maxTick;
+    const seenDoorPairs = new Set<string>(); // `${roomId}::${subjectId}` consecutive dedup
+    const seenWallRooms = new Set<string>(); // `${roomId}::${subjectsKey}` consecutive dedup
+
+    for (let t = 1; t <= obsLimit; t++) {
+      const obsNodeId = obsPath.positions[t]!;
+      const obsNode = nodeLookup.get(obsNodeId);
+      if (!obsNode) continue;
+
+      const isNight1HubWait =
+        round === 1 &&
+        obsNodeId === map.hubNodeId &&
+        t <= obsPath.staggerTicks &&
+        obsPath.standbyRoomId !== map.hubNodeId;
+      if (isNight1HubWait) continue;
+
+      const nextDoorPairs = new Set<string>();
+      const nextWallRooms = new Set<string>();
+
+      // Explicit Doorway Sight: observer passes directly in front of room's doorway.
+      for (const targetRoomId of obsNode.doorSightRoomIds ?? []) {
+        const obscured = blackoutSet.has(obsNodeId) || blackoutSet.has(targetRoomId);
+        for (const subjectId of aliveOrder) {
+          if (subjectId === observerId) continue;
+          const subPath = pathsByPlayer[subjectId]!;
+          const subAlive = subPath.diedAtTick === undefined || t < subPath.diedAtTick;
+          if (!subAlive) continue;
+          if (subPath.positions[t] !== targetRoomId) continue;
+
+          const pairKey = `${targetRoomId}::${subjectId}`;
+          nextDoorPairs.add(pairKey);
+          if (!seenDoorPairs.has(pairKey)) {
+            clueSeq += 1;
+            directionalClues.push({
+              id: `clue_${round}_${clueSeq}`,
+              observerId,
+              tick: t,
+              clueType: obscured ? 'implicit' : 'explicit',
+              source: 'door_sight',
+              roomId: targetRoomId,
+              subjectPlayerIds: [subjectId],
+              obscuredByBlackout: obscured
+            });
+          }
+        }
+      }
+
+      // Implicit Wall Audio: strictly INDOOR ONLY (observer indoor + target room indoor).
+      if (!obsNode.isOutdoor) {
+        for (const adjRoomId of obsNode.wallAdjacentRoomIds ?? []) {
+          const adjRoom = nodeLookup.get(adjRoomId);
+          if (!adjRoom || adjRoom.isOutdoor) continue;
+
+          const occupants: string[] = [];
+          for (const subjectId of aliveOrder) {
+            if (subjectId === observerId) continue;
+            const subPath = pathsByPlayer[subjectId]!;
+            const subAlive = subPath.diedAtTick === undefined || t < subPath.diedAtTick;
+            if (!subAlive) continue;
+            if (subPath.positions[t] === adjRoomId) {
+              occupants.push(subjectId);
+            }
+          }
+
+          if (occupants.length > 0) {
+            occupants.sort();
+            const wallKey = `${adjRoomId}::${occupants.join(',')}`;
+            nextWallRooms.add(wallKey);
+            if (!seenWallRooms.has(wallKey)) {
+              clueSeq += 1;
+              directionalClues.push({
+                id: `clue_${round}_${clueSeq}`,
+                observerId,
+                tick: t,
+                clueType: 'implicit',
+                source: 'wall_audio',
+                roomId: adjRoomId,
+                subjectPlayerIds: occupants,
+                obscuredByBlackout: blackoutSet.has(adjRoomId)
+              });
+            }
+          }
+        }
+      }
+
+      seenDoorPairs.clear();
+      for (const k of nextDoorPairs) seenDoorPairs.add(k);
+      seenWallRooms.clear();
+      for (const k of nextWallRooms) seenWallRooms.add(k);
+    }
+  }
+
   // 7. Evaluate Selective Tasks & Amber Flags (next-night Sector Blackouts).
   const performedByPlayer: Record<string, boolean> = {};
   for (const playerId of aliveOrder) {
@@ -546,6 +647,7 @@ export function simulateNight(input: SimulateNightInput): NightSimulationResult 
     players,
     pathsByPlayer,
     encounters,
+    directionalClues,
     deaths,
     blockedKills,
     taskOutcomes: taskEval.outcomes,
@@ -563,6 +665,7 @@ export function simulateNight(input: SimulateNightInput): NightSimulationResult 
     maxTick,
     pathsByPlayer,
     encounters,
+    directionalClues,
     deaths,
     blockedKills,
     taskOutcomes: taskEval.outcomes,

@@ -10,19 +10,35 @@ export type RoleId = 'civilian' | 'killer' | 'analyst' | 'medic';
 
 export type Faction = 'GOOD' | 'EVIL';
 
+export type FloorId = 'B1F' | '1F' | '2F';
+
+export type ClueType = 'explicit' | 'implicit';
+
+export type SightingSource = 'same_node' | 'edge_swap' | 'door_sight' | 'wall_audio';
+
 export interface MapNode {
   id: string;
   name: string;
   shortLabel: string;
+  floor: FloorId;
   x: number;
   y: number;
   wing: string;
+  selectable?: boolean;
+  isOutdoor?: boolean;
   isChokepoint?: boolean;
+  /** Rooms visible through a doorway when passing this node (Explicit clue: PFP + Name). */
+  doorSightRoomIds?: string[];
+  /** Indoor rooms adjacent behind a solid wall without a doorway (Implicit clue: blank silhouette, indoor-only). */
+  wallAdjacentRoomIds?: string[];
 }
 
 export interface MapEdge {
   from: string;
   to: string;
+  isStairs?: boolean;
+  /** Optional polyline bends in floor-local coordinates so drawn paths follow corridors & doorways. */
+  waypoints?: Array<[number, number]>;
 }
 
 export interface MapDefinition {
@@ -31,6 +47,7 @@ export interface MapDefinition {
   width: number;
   height: number;
   hubNodeId: string;
+  floorAssets?: Partial<Record<FloorId, string>>;
   nodes: MapNode[];
   edges: MapEdge[];
 }
@@ -108,6 +125,17 @@ export interface Encounter {
   obscuredByBlackout: boolean;
 }
 
+export interface DirectionalClue {
+  id: string;
+  observerId: string;
+  tick: number;
+  clueType: ClueType;
+  source: 'door_sight' | 'wall_audio';
+  roomId: string;
+  subjectPlayerIds: string[];
+  obscuredByBlackout: boolean;
+}
+
 export interface NightDeath {
   victimId: string;
   victimName: string;
@@ -153,9 +181,12 @@ export interface AnalystReport {
 export interface PersonalSighting {
   encounterId: string;
   tick: number;
+  clueType: ClueType;
+  source: SightingSource;
   kind: 'same_node' | 'edge_swap';
   otherPlayerId?: string;
   otherDisplayName: string;
+  count: number;
   nodeId?: string;
   edge?: [string, string];
   obscuredByBlackout: boolean;
@@ -164,6 +195,8 @@ export interface PersonalSighting {
 export interface WitnessAlert {
   witnessPlayerId: string;
   witnessDisplayName: string;
+  clueType: ClueType;
+  source: SightingSource;
   tick: number;
   kind: 'same_node' | 'edge_swap';
   nodeId?: string;
@@ -232,6 +265,7 @@ export interface NightSimulationResult {
   maxTick: number;
   pathsByPlayer: Record<string, PlayerTickPath>;
   encounters: Encounter[];
+  directionalClues: DirectionalClue[];
   deaths: NightDeath[];
   blockedKills: BlockedKill[];
   taskOutcomes: TaskOutcome[];
@@ -281,7 +315,7 @@ export interface GameState {
   currentNightTasks: Record<string, TaskAssignment>;
   nightIntents: Record<string, NightIntent>;
   lastNightResult: NightSimulationResult | null;
-  votes: Record<string, string>; // voterId -> targetPlayerId | 'SKIP'
+  votes: Record<string, string>;
   lastVoteResolution: VoteResolution | null;
   tasksCompletedTotal: number;
   taskGoalTotal: number;

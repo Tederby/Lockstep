@@ -1,4 +1,4 @@
-import { loadDefaultMap } from '../config/mapLoader.js';
+import { getSelectableNodes, loadDefaultMap } from '../config/mapLoader.js';
 import { createSeededRng } from './rng.js';
 import { assignSelectiveTasks } from './tasks.js';
 import { simulateNight } from './simulation.js';
@@ -8,24 +8,27 @@ interface CohortStats {
   playerCount: number;
   evilCount: number;
   nights: number;
-  avgGoodEncountersPerNight: number;
-  killerWitnessRatePct: number;
-  avgWitnessesWhenSeen: number;
+  avgExplicitPerGood: number;
+  avgImplicitPerGood: number;
+  killerExplicitWitnessRatePct: number;
+  killerImplicitOnlyRatePct: number;
   edgeSwapSharePct: number;
   avgSafeAlibiRooms: number;
+  totalSelectableRooms: number;
 }
 
 function runCohort(playerCount: number, evilCount: number, nights: number, seed: number): CohortStats {
   const map = loadDefaultMap();
   const rng = createSeededRng(seed);
-  const nodeIds = map.nodes.map((n) => n.id);
+  const selectableIds = getSelectableNodes(map).map((n) => n.id);
 
   let totalGoodPlayerNights = 0;
-  let totalGoodSightings = 0;
+  let totalGoodExplicit = 0;
+  let totalGoodImplicit = 0;
   let totalEncounters = 0;
   let totalEdgeSwaps = 0;
-  let killerSeenNights = 0;
-  let totalWitnessesWhenSeen = 0;
+  let killerExplicitSeenNights = 0;
+  let killerImplicitOnlyNights = 0;
   let totalSafeAlibiRooms = 0;
 
   for (let n = 0; n < nights; n++) {
@@ -46,7 +49,7 @@ function runCohort(playerCount: number, evilCount: number, nights: number, seed:
         spectator: false,
         role,
         faction: role === 'killer' ? 'EVIL' : 'GOOD',
-        currentRoom: rng.pick(nodeIds),
+        currentRoom: rng.pick(selectableIds),
         lastProtectedTargetId: null,
         deathRound: null,
         deathCause: null
@@ -61,7 +64,7 @@ function runCohort(playerCount: number, evilCount: number, nights: number, seed:
 
     const intents: Record<string, NightIntent> = {};
     for (const p of roster) {
-      const standbyRoomId = rng.pick(nodeIds);
+      const standbyRoomId = rng.pick(selectableIds);
       const intent: NightIntent = {
         playerId: p.id,
         standbyRoomId,
@@ -73,7 +76,7 @@ function runCohort(playerCount: number, evilCount: number, nights: number, seed:
         intent.protectTargetId = rng.pick(playerOrder);
       } else if (p.role === 'analyst') {
         intent.inspectMode = 'room';
-        intent.inspectTargetId = rng.pick(nodeIds);
+        intent.inspectTargetId = rng.pick(selectableIds);
       }
       intents[p.id] = intent;
     }
@@ -97,18 +100,21 @@ function runCohort(playerCount: number, evilCount: number, nights: number, seed:
 
     for (const goodIntel of Object.values(sim.goodIntelByPlayer)) {
       totalGoodPlayerNights += 1;
-      totalGoodSightings += goodIntel.sightings.length;
+      totalGoodExplicit += goodIntel.sightings.filter((s) => s.clueType === 'explicit').length;
+      totalGoodImplicit += goodIntel.sightings.filter((s) => s.clueType === 'implicit').length;
     }
 
-    // Track the executing killer (one who has a killSummary)
     const executingEvil = Object.values(sim.evilIntelByPlayer).find(
       (intel) => intel.killSummary !== undefined
     );
     if (executingEvil) {
       totalSafeAlibiRooms += executingEvil.safeAlibiZones.emptyNodeIds.length;
-      if (executingEvil.witnessAlerts.length > 0) {
-        killerSeenNights += 1;
-        totalWitnessesWhenSeen += executingEvil.witnessAlerts.length;
+      const hasExplicit = executingEvil.witnessAlerts.some((w) => w.clueType === 'explicit');
+      const hasImplicit = executingEvil.witnessAlerts.some((w) => w.clueType === 'implicit');
+      if (hasExplicit) {
+        killerExplicitSeenNights += 1;
+      } else if (hasImplicit) {
+        killerImplicitOnlyNights += 1;
       }
     }
   }
@@ -117,11 +123,13 @@ function runCohort(playerCount: number, evilCount: number, nights: number, seed:
     playerCount,
     evilCount,
     nights,
-    avgGoodEncountersPerNight: totalGoodPlayerNights > 0 ? totalGoodSightings / totalGoodPlayerNights : 0,
-    killerWitnessRatePct: (killerSeenNights / nights) * 100,
-    avgWitnessesWhenSeen: killerSeenNights > 0 ? totalWitnessesWhenSeen / killerSeenNights : 0,
+    avgExplicitPerGood: totalGoodPlayerNights > 0 ? totalGoodExplicit / totalGoodPlayerNights : 0,
+    avgImplicitPerGood: totalGoodPlayerNights > 0 ? totalGoodImplicit / totalGoodPlayerNights : 0,
+    killerExplicitWitnessRatePct: (killerExplicitSeenNights / nights) * 100,
+    killerImplicitOnlyRatePct: (killerImplicitOnlyNights / nights) * 100,
     edgeSwapSharePct: totalEncounters > 0 ? (totalEdgeSwaps / totalEncounters) * 100 : 0,
-    avgSafeAlibiRooms: totalSafeAlibiRooms / nights
+    avgSafeAlibiRooms: totalSafeAlibiRooms / nights,
+    totalSelectableRooms: selectableIds.length
   };
 }
 
@@ -133,16 +141,14 @@ function main(): void {
     runCohort(10, 2, nights, 202603)
   ];
 
-  console.log(`\nLockstep Monte Carlo Spatial Balance Telemetry (${nights} simulated Night 2+ rounds/cohort)\n`);
+  console.log(`\nLockstep 3-Floor Manosaba Spatial Balance Telemetry (${nights} simulated Night 2+ rounds/cohort)\n`);
   console.log(
-    '| Players (Evil) | Avg Sightings/Good | Killer Witness Rate | Avg Witnesses (if seen) | Edge-Swap Share | Avg Safe Alibi Rooms |'
+    '| Players (Evil) | Explicit/Good | Implicit/Good | Killer Seen (Explicit) | Killer Heard Only | Edge-Swap | Safe Alibi Rooms |'
   );
-  console.log(
-    '| :--- | ---: | ---: | ---: | ---: | ---: |'
-  );
+  console.log('| :--- | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const c of cohorts) {
     console.log(
-      `| ${c.playerCount} (${c.evilCount} Evil) | ${c.avgGoodEncountersPerNight.toFixed(2)} | ${c.killerWitnessRatePct.toFixed(1)}% | ${c.avgWitnessesWhenSeen.toFixed(2)} | ${c.edgeSwapSharePct.toFixed(1)}% | ${c.avgSafeAlibiRooms.toFixed(2)} / 9 |`
+      `| ${c.playerCount} (${c.evilCount} Evil) | ${c.avgExplicitPerGood.toFixed(2)} | ${c.avgImplicitPerGood.toFixed(2)} | ${c.killerExplicitWitnessRatePct.toFixed(1)}% | ${c.killerImplicitOnlyRatePct.toFixed(1)}% | ${c.edgeSwapSharePct.toFixed(1)}% | ${c.avgSafeAlibiRooms.toFixed(2)} / ${c.totalSelectableRooms} |`
     );
   }
   console.log('');

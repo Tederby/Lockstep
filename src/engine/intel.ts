@@ -1,6 +1,7 @@
 import type {
   AnalystReport,
   BlockedKill,
+  DirectionalClue,
   Encounter,
   EvilTacticalIntel,
   GoodPersonalIntel,
@@ -22,6 +23,7 @@ export interface SynthesizeIntelInput {
   players: Record<string, PlayerState>;
   pathsByPlayer: Record<string, PlayerTickPath>;
   encounters: Encounter[];
+  directionalClues?: DirectionalClue[];
   deaths: NightDeath[];
   blockedKills: BlockedKill[];
   taskOutcomes: TaskOutcome[];
@@ -41,7 +43,7 @@ export interface SynthesizedIntel {
 }
 
 /**
- * Computes Safe Alibi Zones: every node with zero active visitors and every edge
+ * Computes Safe Alibi Zones: every selectable room with zero active visitors and every edge
  * with zero traversals across the entire night.
  */
 export function computeSafeAlibiZones(
@@ -65,8 +67,6 @@ export function computeSafeAlibiZones(
 
     for (let t = 0; t <= lastActiveTick; t++) {
       const node = path.positions[t]!;
-      // On Night 1, ignore initial hub spawn wait before departure when computing
-      // whether anyone actually visited or stayed in the hub.
       const isNight1HubPreDeparture =
         round === 1 &&
         node === map.hubNodeId &&
@@ -87,8 +87,8 @@ export function computeSafeAlibiZones(
   }
 
   const emptyNodeIds = map.nodes
+    .filter((n) => n.selectable !== false && !visitedNodes.has(n.id))
     .map((n) => n.id)
-    .filter((id) => !visitedNodes.has(id))
     .sort();
 
   const emptyEdges: Array<[string, string]> = map.edges
@@ -102,8 +102,8 @@ export function computeSafeAlibiZones(
 /**
  * Produces the three asymmetric intel layers from raw simulation output:
  * 1) PublicIntel (macro state only, zero routes/sightings)
- * 2) GoodPersonalIntel (own path, raw sightings, task clue, analyst/medic feedback)
- * 3) EvilTacticalIntel (own path, teammate positions, Red Witness Halos, Green Safe Alibi Zones)
+ * 2) GoodPersonalIntel (own path, Explicit PFP+Name sightings, Implicit blank-silhouette audio clues, task/analyst/medic intel)
+ * 3) EvilTacticalIntel (own path, teammate positions, Explicit & Implicit Witness Alerts, Safe Alibi Zones)
  */
 export function synthesizeAsymmetricIntel(input: SynthesizeIntelInput): SynthesizedIntel {
   const {
@@ -112,6 +112,7 @@ export function synthesizeAsymmetricIntel(input: SynthesizeIntelInput): Synthesi
     players,
     pathsByPlayer,
     encounters,
+    directionalClues = [],
     deaths,
     blockedKills,
     taskOutcomes,
@@ -134,23 +135,69 @@ export function synthesizeAsymmetricIntel(input: SynthesizeIntelInput): Synthesi
 
   const buildPersonalSightings = (playerId: string): PersonalSighting[] => {
     const list: PersonalSighting[] = [];
+
+    // 1. Direct path encounters (same_node & edge_swap)
     for (const enc of encounters) {
       if (enc.playerAId !== playerId && enc.playerBId !== playerId) continue;
       const otherId = enc.playerAId === playerId ? enc.playerBId : enc.playerAId;
       const otherPlayer = players[otherId];
+      const isImplicit = enc.obscuredByBlackout;
+
       list.push({
         encounterId: enc.id,
         tick: enc.tick,
+        clueType: isImplicit ? 'implicit' : 'explicit',
+        source: enc.kind,
         kind: enc.kind,
-        otherPlayerId: enc.obscuredByBlackout ? undefined : otherId,
-        otherDisplayName: enc.obscuredByBlackout
+        otherPlayerId: isImplicit ? undefined : otherId,
+        otherDisplayName: isImplicit
           ? unknownSilhouetteLabel
           : (otherPlayer?.displayName ?? otherId),
+        count: 1,
         nodeId: enc.nodeId,
         edge: enc.edge,
         obscuredByBlackout: enc.obscuredByBlackout
       });
     }
+
+    // 2. Directional clues (Explicit door_sight & Implicit indoor-only wall_audio)
+    for (const clue of directionalClues) {
+      if (clue.observerId !== playerId) continue;
+      if (clue.source === 'door_sight') {
+        const subjectId = clue.subjectPlayerIds[0]!;
+        const subject = players[subjectId];
+        const isImplicit = clue.clueType === 'implicit' || clue.obscuredByBlackout;
+        list.push({
+          encounterId: clue.id,
+          tick: clue.tick,
+          clueType: isImplicit ? 'implicit' : 'explicit',
+          source: 'door_sight',
+          kind: 'same_node',
+          otherPlayerId: isImplicit ? undefined : subjectId,
+          otherDisplayName: isImplicit
+            ? unknownSilhouetteLabel
+            : (subject?.displayName ?? subjectId),
+          count: 1,
+          nodeId: clue.roomId,
+          obscuredByBlackout: clue.obscuredByBlackout
+        });
+      } else {
+        // wall_audio: strictly implicit blank silhouette(s), no identity disclosed
+        list.push({
+          encounterId: clue.id,
+          tick: clue.tick,
+          clueType: 'implicit',
+          source: 'wall_audio',
+          kind: 'same_node',
+          otherPlayerId: undefined,
+          otherDisplayName: unknownSilhouetteLabel,
+          count: clue.subjectPlayerIds.length,
+          nodeId: clue.roomId,
+          obscuredByBlackout: clue.obscuredByBlackout
+        });
+      }
+    }
+
     return list.sort((a, b) => a.tick - b.tick || a.encounterId.localeCompare(b.encounterId));
   };
 
@@ -199,8 +246,9 @@ export function synthesizeAsymmetricIntel(input: SynthesizeIntelInput): Synthesi
         activeBlackoutNodeIds: [...activeBlackoutNodeIds].sort()
       };
     } else if (player.faction === 'EVIL') {
-      // Red Witness Halos: ONLY alive Good players who actually crossed paths with this Evil player.
       const witnessAlerts: WitnessAlert[] = [];
+
+      // Direct encounter witnesses
       for (const enc of encounters) {
         if (enc.playerAId !== player.id && enc.playerBId !== player.id) continue;
         const otherId = enc.playerAId === player.id ? enc.playerBId : enc.playerAId;
@@ -211,6 +259,8 @@ export function synthesizeAsymmetricIntel(input: SynthesizeIntelInput): Synthesi
         witnessAlerts.push({
           witnessPlayerId: other.id,
           witnessDisplayName: other.displayName,
+          clueType: enc.obscuredByBlackout ? 'implicit' : 'explicit',
+          source: enc.kind,
           tick: enc.tick,
           kind: enc.kind,
           nodeId: enc.nodeId,
@@ -218,6 +268,26 @@ export function synthesizeAsymmetricIntel(input: SynthesizeIntelInput): Synthesi
           obscuredByBlackout: enc.obscuredByBlackout
         });
       }
+
+      // Directional doorway sight & indoor wall audio witnesses
+      for (const clue of directionalClues) {
+        if (!clue.subjectPlayerIds.includes(player.id)) continue;
+        const observer = players[clue.observerId];
+        if (!observer || observer.faction !== 'GOOD') continue;
+        if (!observer.alive || deadIds.has(observer.id)) continue;
+
+        witnessAlerts.push({
+          witnessPlayerId: observer.id,
+          witnessDisplayName: observer.displayName,
+          clueType: clue.clueType,
+          source: clue.source,
+          tick: clue.tick,
+          kind: 'same_node',
+          nodeId: clue.roomId,
+          obscuredByBlackout: clue.obscuredByBlackout
+        });
+      }
+
       witnessAlerts.sort(
         (a, b) => a.tick - b.tick || a.witnessPlayerId.localeCompare(b.witnessPlayerId)
       );

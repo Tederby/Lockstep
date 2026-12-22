@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { loadDefaultMap, validateMapDefinition } from '../../src/config/mapLoader.js';
+import { getSelectableNodes, loadDefaultMap, validateMapDefinition } from '../../src/config/mapLoader.js';
 import { buildMultiWaypointPath, findShortestPath } from '../../src/engine/graph.js';
 import type { MapDefinition } from '../../src/engine/types.js';
 
-describe('Graph & Map Integrity', () => {
-  it('loads and validates the default 9-node Prison Manor map', () => {
+describe('Authentic 3-Floor Manosaba Graph & Map Integrity', () => {
+  it('loads and validates the 3-floor + exterior Manosaba map (24 selectable rooms <= Discord 25 limit)', () => {
     const map = loadDefaultMap();
-    expect(map.nodes).toHaveLength(9);
-    expect(map.hubNodeId).toBe('courtroom_lift');
-    expect(map.nodes.some((n) => n.id === 'main_corridor' && n.isChokepoint)).toBe(true);
+    expect(map.hubNodeId).toBe('f1_entrance_hall');
+    const selectable = getSelectableNodes(map);
+    expect(selectable.length).toBe(24);
+    expect(selectable.length).toBeLessThanOrEqual(25);
+    expect(selectable.some((n) => n.id === 'ext_front_yard' && n.isOutdoor)).toBe(true);
+    expect(selectable.some((n) => n.id === 'ext_warehouse' && n.isOutdoor)).toBe(true);
+    expect(selectable.some((n) => n.id === 'ext_sunroom' && n.isOutdoor)).toBe(true);
+    expect(selectable.some((n) => n.id === 'ext_fire_room' && n.isOutdoor)).toBe(true);
+    expect(selectable.some((n) => n.id === 'ext_water_room' && n.isOutdoor)).toBe(true);
+    expect(selectable.some((n) => n.id === 'ext_earth_room' && n.isOutdoor)).toBe(true);
     expect(() => validateMapDefinition(map)).not.toThrow();
   });
 
-  it('rejects disconnected graphs and self-loops', () => {
+  it('rejects disconnected graphs, self-loops, and outdoor wallAdjacentRoomIds', () => {
     const disconnected: MapDefinition = {
       id: 'bad',
       name: 'Bad',
@@ -20,8 +27,8 @@ describe('Graph & Map Integrity', () => {
       height: 100,
       hubNodeId: 'a',
       nodes: [
-        { id: 'a', name: 'A', shortLabel: 'A', x: 10, y: 10, wing: 'W' },
-        { id: 'b', name: 'B', shortLabel: 'B', x: 20, y: 20, wing: 'W' }
+        { id: 'a', name: 'A', shortLabel: 'A', floor: '1F', x: 10, y: 10, wing: 'W' },
+        { id: 'b', name: 'B', shortLabel: 'B', floor: '1F', x: 20, y: 20, wing: 'W' }
       ],
       edges: []
     };
@@ -35,22 +42,48 @@ describe('Graph & Map Integrity', () => {
       ]
     };
     expect(() => validateMapDefinition(selfLoop)).toThrow(/self-loop/i);
+
+    const outdoorWall: MapDefinition = {
+      ...disconnected,
+      nodes: [
+        {
+          id: 'a',
+          name: 'A',
+          shortLabel: 'A',
+          floor: '1F',
+          x: 10,
+          y: 10,
+          wing: 'W',
+          isOutdoor: true,
+          wallAdjacentRoomIds: ['b']
+        },
+        { id: 'b', name: 'B', shortLabel: 'B', floor: '1F', x: 20, y: 20, wing: 'W', isOutdoor: false }
+      ],
+      edges: [{ from: 'a', to: 'b' }]
+    };
+    expect(() => validateMapDefinition(outdoorWall)).toThrow(/indoor-only/i);
   });
 
-  it('computes deterministic BFS shortest paths with lexicographical tie-breaking', () => {
+  it('computes deterministic cross-floor BFS shortest paths through staircases and doorways', () => {
     const map = loadDefaultMap();
-    // cell_block -> atelier: shortest is 3 edges via main_corridor -> courtroom_lift -> atelier
-    // or infirmary -> courtroom_lift -> atelier. 'infirmary' < 'main_corridor' lexicographically!
-    const path = findShortestPath(map, 'cell_block', 'atelier');
-    expect(path).toEqual(['cell_block', 'infirmary', 'courtroom_lift', 'atelier']);
+    // B1F Blok Sel -> 2F Atelier Noa: climbs B1F stairs -> 1F Lorong Sidang -> Lobi Utama -> 2F stairs -> Aula 2F -> Koridor Selatan 2F -> Atelier Noa
+    const path = findShortestPath(map, 'b1f_cell_block', 'f2_atelier');
+    expect(path).toEqual([
+      'b1f_cell_block',
+      'b1f_landing',
+      'f1_courtroom_passage',
+      'f1_entrance_hall',
+      'f2_hall',
+      'f2_south_corridor',
+      'f2_atelier'
+    ]);
 
-    // Same-node path returns single node
-    expect(findShortestPath(map, 'atelier', 'atelier')).toEqual(['atelier']);
+    expect(findShortestPath(map, 'f2_library', 'f2_library')).toEqual(['f2_library']);
   });
 
   it('builds multi-waypoint paths without duplicating junction nodes', () => {
     const map = loadDefaultMap();
-    const path = buildMultiWaypointPath(map, ['cell_block', 'main_corridor', 'disciplinary_cell']);
-    expect(path).toEqual(['cell_block', 'main_corridor', 'disciplinary_cell']);
+    const path = buildMultiWaypointPath(map, ['b1f_cell_block', 'b1f_landing', 'b1f_incinerator']);
+    expect(path).toEqual(['b1f_cell_block', 'b1f_landing', 'b1f_incinerator']);
   });
 });
