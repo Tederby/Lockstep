@@ -2,7 +2,7 @@
 
 ## 1. Core Concept & UX Philosophy
 
-**Lockstep** is a Voice-Chat-first Social Deduction game built directly on the authentic 3-floor + exterior Prison Manor floorplans of *Mahou Shoujo no Majo Saiban (Manosaba)*. Players discuss live in a single Discord Voice Channel while interacting exclusively inside **one** persistent Dashboard text channel (`#papan-kontrol`) for mobile-first play (zero DMs, zero public slash commands during matches). All visual maps and event cards follow a **Diegetic Gothic Investigation** ink-on-parchment style.
+**Lockstep** is a Voice-Chat-first Social Deduction game built directly on the authentic 3-floor + exterior Prison Manor floorplans of *Mahou Shoujo no Majo Saiban (Manosaba)*. Players discuss live in a single Discord Voice Channel while interacting exclusively inside **one** persistent Dashboard text channel (`#papan-kontrol`) for mobile-first play (zero DMs, zero public slash commands during matches). All visual maps and event cards follow a **Diegetic Gothic Investigation** ink-on-parchment style (`1280×1024` 3-floor folio with `2F` left / `B1F` right, non-crossing dashed stair connectors, tick-free FNaF-style step presentation displaying only room names and PFP/Discord names on canvas, and a ruled bottom Legend bar).
 
 ## 2. Role Model & Room-Gimmick Philosophy
 

@@ -4,7 +4,7 @@ import { createCanvas, loadImage, type Canvas, type Image, type SKRSContext2D } 
 import type { FloorId, MapDefinition, MapNode } from '../engine/types.js';
 
 export const FOLIO_WIDTH = 1280;
-export const FOLIO_HEIGHT = 968;
+export const FOLIO_HEIGHT = 1024;
 
 export interface FloorPanelRect {
   floor: FloorId;
@@ -16,16 +16,17 @@ export interface FloorPanelRect {
 }
 
 /**
- * 3-Floor Composite Investigation Folio layout (Option B):
+ * 3-Floor Composite Investigation Folio layout:
  * - Top full-width hero panel: 1F (Lantai 1 & Halaman Luar)
- * - Bottom-left panel: B1F (Bawah Tanah)
- * - Bottom-right panel: 2F (Lantai 2)
- * Preserves the exact 1050x496 aspect ratio of all three cropped Manosaba floorplans.
+ * - Bottom-left panel: 2F (Lantai Dua) — aligns directly beneath 1F central-left stairs
+ * - Bottom-right panel: B1F (Bawah Tanah) — aligns directly beneath 1F eastern stairs
+ * Preserves the exact 1050x496 aspect ratio of all three cropped Manosaba floorplans
+ * and reserves y=958..1012 for the ruled Diegetic Legend bar.
  */
 export const FLOOR_PANELS: Record<FloorId, FloorPanelRect> = {
   '1F': { floor: '1F', title: 'I. Lantai Satu & Halaman', x: 40, y: 66, w: 1200, h: 567 },
-  B1F: { floor: 'B1F', title: 'II. Bawah Tanah (B1F)', x: 40, y: 668, w: 588, h: 278 },
-  '2F': { floor: '2F', title: 'III. Lantai Dua (2F)', x: 652, y: 668, w: 588, h: 278 }
+  '2F': { floor: '2F', title: 'II. Lantai Dua (2F)', x: 40, y: 668, w: 588, h: 278 },
+  B1F: { floor: 'B1F', title: 'III. Bawah Tanah (B1F)', x: 652, y: 668, w: 588, h: 278 }
 };
 
 export interface BaseMapOptions {
@@ -145,7 +146,7 @@ export class LabelPlacer {
       const nx = cx + dx;
       const ny = cy + dy;
       const box = makeBox(nx, ny);
-      if (box.x1 < 24 || box.x2 > FOLIO_WIDTH - 24 || box.y1 < 18 || box.y2 > FOLIO_HEIGHT - 16) {
+      if (box.x1 < 24 || box.x2 > FOLIO_WIDTH - 24 || box.y1 < 18 || box.y2 > 952) {
         continue;
       }
       if (!this.collides(box)) {
@@ -198,8 +199,8 @@ export function drawDiegeticText(
   ctx.textAlign = align;
   ctx.textBaseline = options.baseline ?? 'middle';
   ctx.lineJoin = 'round';
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = options.haloColor ?? 'rgba(218, 208, 196, 0.88)';
+  ctx.lineWidth = 4.2;
+  ctx.strokeStyle = options.haloColor ?? 'rgba(218, 208, 196, 0.92)';
   ctx.strokeText(text, tx, ty);
   ctx.fillStyle = options.color ?? '#221b17';
   ctx.fillText(text, tx, ty);
@@ -289,7 +290,7 @@ export async function createDiegeticFolioCanvas(
 
   drawParchmentBackground(ctx);
 
-  const panels: FloorPanelRect[] = [FLOOR_PANELS['1F'], FLOOR_PANELS['B1F'], FLOOR_PANELS['2F']];
+  const panels: FloorPanelRect[] = [FLOOR_PANELS['1F'], FLOOR_PANELS['2F'], FLOOR_PANELS['B1F']];
 
   for (const panel of panels) {
     const assetPath =
@@ -318,7 +319,18 @@ export async function createDiegeticFolioCanvas(
     });
   }
 
-  // Dynamically draw clean serif room labels using room-specific offsets & collision registration
+  return { canvas, placer };
+}
+
+/**
+ * Layer 3 helper: draws all 24 selectable room serif names ABOVE special-event
+ * room washes and route polylines so routes always pass cleanly behind text.
+ */
+export function drawRoomLabels(
+  ctx: SKRSContext2D,
+  map: MapDefinition,
+  placer: LabelPlacer
+): void {
   for (const node of map.nodes) {
     if (node.selectable === false) continue;
     const [ox, oy] = node.labelOffset ?? [0, 0];
@@ -327,12 +339,10 @@ export async function createDiegeticFolioCanvas(
     drawDiegeticText(ctx, node.shortLabel, pos.x, pos.y, {
       font: `bold ${fontSize}px Georgia, "Times New Roman", serif`,
       color: node.isOutdoor ? '#4a3a2c' : '#261e19',
-      haloColor: 'rgba(216, 206, 194, 0.88)',
-      alpha: 0.78,
+      haloColor: 'rgba(218, 208, 196, 0.92)',
+      alpha: 0.86,
       placer,
       fontSizeHint: fontSize
     });
   }
-
-  return { canvas, placer };
 }

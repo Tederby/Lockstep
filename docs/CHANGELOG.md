@@ -1,5 +1,12 @@
 # Lockstep — Changelog
 
+## 2026-12-22 — 5-Layer Folio Z-Order, Full-Room Washes, 2F/B1F Swap, Dashed Stair Links & Legend Bar
+- **Room Geometry & Clean Text (`src/engine/types.ts`, `src/config/map.json`, `src/discord/interactions.ts`):** Added wall-measured `roomBounds` and `roomPolygon` (including pentagonal `Sunroom` and L-shaped `R. Rekreasi`) for all 24 selectable rooms (trimmed `ext_front_yard`), and removed tick (`tN`) stamps from ephemeral sighting/witness logs.
+- **Renderer Refinement (`src/renderer/baseMap.ts`, `src/renderer/mapRenderer.ts`):**
+  - Enforced 5-layer bottom-to-top z-order: floorplans → full-room low-opacity ink washes (Safe Alibi, High-Risk Task, Normal Task, Hub, TKP, hatched Blackout) → routes, pins & stair connectors → `drawRoomLabels()` (`4.2px` feathered halo) → topmost Discord PFPs/names & `?`/`×N` silhouettes.
+  - Expanded folio to `1280×1024`, swapped bottom panels to `2F` (left) and `B1F` (right), added non-crossing curved dashed stair connectors (`1F ↔ 2F` left, `1F ↔ B1F` right), stripped all `t0..tN` / `MULAI` / `AKHIR` / `ke <floor>` / prefix text from the map artwork, and added a ruled bottom Diegetic Legend bar tailored per layer.
+- **Verification:** `npm run typecheck`, `npm run build`, `npm test` (8 suites, 23/23 passing), and `npm run test:render` (`public.webp` 78.8 KB, `good_player.webp` 82.1 KB, `devil_cheatsheet.webp` 85.7 KB).
+
 ## 2026-12-22 — Lockstep v2: Multi-Step Roaming, 3-Tier Clues, Room Gimmicks, Dual-Mode Devil, Event Cards & Cleanup
 - **Cleanup & Legacy Removal:** Deleted `HANDOFF.md` and 6 raw root `.jpg` source images (`Basement*.jpg`, `Lantai 1*.jpg`, `Lantai 2*.jpg`); removed legacy `LOCKSTEP_BASE_MAP_PATH` / `1200x800` / `assets/map-base.png` references from `.env.example`, `src/index.ts`, `src/discord/bot.ts`, `src/discord/gameController.ts`, and docs.
 - **Config & Room Gimmicks (`src/config/`):** Switched `hubNodeId` to `f1_courtroom` (`Ruang Sidang`), added `gimmicks.ts` (8 interactive Room Gimmicks replacing static `analyst`/`medic` roles), updated `themes.ts` (`civilian` / `devil`) and `defaults.ts` for multi-step roaming timers, and validated default gimmicks inside `loadDefaultMap()`.

@@ -48,6 +48,10 @@ export interface MapNode {
   wallAdjacentRoomIds?: string[];
   /** Optional floor-local offset [dx, dy] for base room label placement to avoid walls/doorways. */
   labelOffset?: [number, number];
+  /** Floor-local rectangular room interior [x1, y1, x2, y2] for full-room event washes. */
+  roomBounds?: [number, number, number, number];
+  /** Optional floor-local polygon vertices [[x,y], ...] for non-rectangular rooms (e.g. Sunroom, R. Rekreasi). */
+  roomPolygon?: Array<[number, number]>;
 }
 
 export interface MapEdge {

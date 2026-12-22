@@ -8,7 +8,7 @@
 
 ## 2. Implemented Modules (v2)
 - **`src/config/`**
-  - `map.json` & `mapLoader.ts`: 3-floor + exterior Manosaba graph (32 nodes, 24 selectable rooms, hub **`f1_courtroom` / Ruang Sidang**, indoor-only `wallAdjacentRoomIds`, default gimmick validation in `loadDefaultMap()`).
+  - `map.json` & `mapLoader.ts`: 3-floor + exterior Manosaba graph (32 nodes, 24 selectable rooms with exact wall-measured `roomBounds`/`roomPolygon`, hub **`f1_courtroom` / Ruang Sidang**, indoor-only `wallAdjacentRoomIds`, default gimmick validation in `loadDefaultMap()`).
   - `gimmicks.ts`: 8 location-based Room Gimmicks (`f1_courtroom`, `f2_library`, `f1_infirmary`, `b1f_incinerator`, `f2_atelier`, `f2_recreation`, `ext_warehouse`, `ext_sunroom`).
   - `themes.ts`: Casual Indonesian UI copy for `civilian` / `devil` (`lockstep_manor`, `ashen_ward`).
   - `defaults.ts`: v2 defaults (`roamingStepsPerCycle: 3`, `roamingStepDurationSeconds: 25`, `roamingStepPauseSeconds: 4`, `briefingDurationSeconds: 300`, `dayReportDurationSeconds: 10`, `discussionVoteDurationSeconds: 180`, `voteResultDurationSeconds: 10`, `selectiveTaskRatio: 0.5`, `highRiskTaskCount: 2`).
@@ -19,7 +19,7 @@
     - Dual-Mode Devil (`ambush` & Step 2+ `stalk`) with shared 1 kill/cycle quota, Devil teammate non-blocking pincer kills, closest-BFS rotating consensus, persistent corpses (Opsi A2 missing-floor notice), post-meeting TKP revisit (Good forensic vs. Devil wipe/framing), Enabler High-Risk Tasks & abandoned-task framing anomalies, anonymous voting + `VOTE_RESULT` pause, and Host Lobby + AFK vote transfer.
 - **`src/renderer/` (`@napi-rs/canvas` — Diegetic Gothic Investigation Style)**
   - `avatarCache.ts`, `baseMap.ts`, `mapRenderer.ts`, `eventCards.ts`, `cache.ts`, `testRender.ts`:
-    - `1280×968` 3-floor composite WebP folios with 3-tier clue markers and Devil High-Risk Task Radar rings.
+    - `1280×1024` 3-floor composite WebP folios (`1F` top, `2F` bottom-left, `B1F` bottom-right) using strict 5-layer z-order (floorplans → full-room ink washes → routes & non-crossing dashed stair connectors → `drawRoomLabels()` → PFP/names & `?`/`×N` icons) with zero tick stamps and a bottom Diegetic Legend bar.
     - `760×340` parchment WebP Event Cards (`Briefing`, `Corpse/Missing`, `Vote Verdict`, `Game Over`) with font-independent vector wax-seal emblems.
 - **`src/discord/` & `src/index.ts`**
   - `permissions.ts`, `guildStore.ts`, `setupCommand.ts`, `threadManager.ts`, `voiceManager.ts`, `dashboardManager.ts`, `interactions.ts`, `gameController.ts`, `bot.ts`, `src/index.ts`:
@@ -38,9 +38,9 @@
   - `tests/discord/gameController.test.ts` (2 tests)
   - `tests/discord/interactions.test.ts` (4 tests)
 - **Visual Render Harness (`npm run test:render`):** Passing and visually inspected via `read_file` (Diegetic Gothic quality, zero tofu boxes on wax-seal emblems, well under `450 KB` map / `100 KB` card budgets):
-  - `public.webp`: `74.5 KB`
-  - `good_player.webp`: `75.8 KB`
-  - `devil_cheatsheet.webp`: `86.3 KB`
+  - `public.webp`: `78.8 KB`
+  - `good_player.webp`: `82.1 KB`
+  - `devil_cheatsheet.webp`: `85.7 KB`
   - `event_briefing.webp`: `20.7 KB`
   - `event_corpse.webp`: `19.8 KB`
   - `event_verdict.webp`: `18.1 KB`

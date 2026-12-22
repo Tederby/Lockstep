@@ -436,11 +436,11 @@ export async function handleButtonInteraction(
               ? `koridor ${nodeMap.get(s.edge[0])?.shortLabel ?? s.edge[0]} ↔ ${nodeMap.get(s.edge[1])?.shortLabel ?? s.edge[1]}`
               : (nodeMap.get(s.nodeId ?? '')?.name ?? s.nodeId ?? 'koridor');
           if (s.clueTier === 'explicit') {
-            lines.push(`• **t${s.tick}** di **${where}**: berpapasan/sekamar dengan **${s.otherDisplayName}** *(Eksplisit)*`);
+            lines.push(`• Di **${where}**: berpapasan/sekamar dengan **${s.otherDisplayName}** *(Eksplisit)*`);
           } else if (s.clueTier === 'implicit_count') {
-            lines.push(`• **t${s.tick}** lewat pintu **${where}**: terlihat **${s.count} orang** *(Implisit Lv2)*`);
+            lines.push(`• Lewat pintu **${where}**: terlihat **${s.count} orang** *(Implisit Lv2)*`);
           } else {
-            lines.push(`• **t${s.tick}** dekat **${where}**: ada **suara/kehadiran orang** *(Implisit Lv1)*`);
+            lines.push(`• Dekat **${where}**: ada **suara/kehadiran orang** *(Implisit Lv1)*`);
           }
         }
       }
@@ -477,7 +477,7 @@ export async function handleButtonInteraction(
         lines.push('🟢 **Saksi:** 0 saksi langkah ini.');
       } else {
         if (expW.length > 0) {
-          lines.push(`🔴 **Saksi Eksplisit (Identitas Terlihat):** ${expW.map((w) => `**${w.witnessDisplayName}** (t${w.tick})`).join(', ')}`);
+          lines.push(`🔴 **Saksi Eksplisit (Identitas Terlihat):** ${expW.map((w) => `**${w.witnessDisplayName}**`).join(', ')}`);
         }
         if (impW.length > 0) {
           lines.push(`🟡 **Saksi Implisit (Identitas Aman):** ${impW.map((w) => `${w.witnessDisplayName} [${w.clueTier === 'implicit_count' ? 'pintu' : 'dinding'}]`).join(', ')}`);

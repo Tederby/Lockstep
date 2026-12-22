@@ -33,7 +33,8 @@
       "wing": "B1F",
       "selectable": true,
       "isOutdoor": false,
-      "labelOffset": [0, -34]
+      "labelOffset": [0, -34],
+      "roomBounds": [149, 80, 636, 179]
     },
     {
       "id": "b1f_incinerator",
@@ -45,7 +46,8 @@
       "wing": "B1F",
       "selectable": true,
       "isOutdoor": false,
-      "labelOffset": [0, 34]
+      "labelOffset": [0, 34],
+      "roomBounds": [297, 309, 375, 390]
     },
     {
       "id": "b1f_disciplinary",
@@ -57,7 +59,8 @@
       "wing": "B1F",
       "selectable": true,
       "isOutdoor": false,
-      "labelOffset": [0, 44]
+      "labelOffset": [0, 44],
+      "roomBounds": [655, 274, 835, 425]
     },
 
     {
@@ -73,7 +76,8 @@
       "isChokepoint": true,
       "doorSightRoomIds": ["f1_parlor"],
       "wallAdjacentRoomIds": ["f1_courtroom_passage"],
-      "labelOffset": [0, -34]
+      "labelOffset": [0, -34],
+      "roomBounds": [482, 263, 637, 432]
     },
     {
       "id": "f1_lounge",
@@ -87,7 +91,8 @@
       "isOutdoor": false,
       "isChokepoint": true,
       "wallAdjacentRoomIds": ["f1_courtyard", "f1_wc"],
-      "labelOffset": [0, -38]
+      "labelOffset": [0, -38],
+      "roomBounds": [482, 80, 636, 260]
     },
     {
       "id": "f1_nw_corridor",
@@ -138,7 +143,8 @@
       "wing": "1F • Barat",
       "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f1_courtyard"]
+      "wallAdjacentRoomIds": ["f1_courtyard"],
+      "roomBounds": [377, 304, 476, 395]
     },
     {
       "id": "f1_infirmary",
@@ -151,7 +157,8 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_storage"],
-      "labelOffset": [-20, -18]
+      "labelOffset": [-20, -18],
+      "roomBounds": [193, 81, 329, 143]
     },
     {
       "id": "f1_storage",
@@ -163,7 +170,8 @@
       "wing": "1F • Utara",
       "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f1_infirmary", "f1_wc"]
+      "wallAdjacentRoomIds": ["f1_infirmary", "f1_wc"],
+      "roomBounds": [331, 81, 398, 143]
     },
     {
       "id": "f1_wc",
@@ -175,7 +183,8 @@
       "wing": "1F • Utara",
       "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f1_storage", "f1_lounge"]
+      "wallAdjacentRoomIds": ["f1_storage", "f1_lounge"],
+      "roomBounds": [400, 81, 479, 143]
     },
     {
       "id": "f1_courtyard",
@@ -188,7 +197,8 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_shower", "f1_parlor", "f1_lounge"],
-      "labelOffset": [0, 32]
+      "labelOffset": [0, 32],
+      "roomBounds": [349, 198, 479, 301]
     },
     {
       "id": "f1_shower",
@@ -201,7 +211,8 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_courtyard"],
-      "labelOffset": [0, 32]
+      "labelOffset": [0, 32],
+      "roomBounds": [193, 195, 346, 300]
     },
     {
       "id": "f1_dining_hall",
@@ -214,7 +225,8 @@
       "selectable": true,
       "isOutdoor": false,
       "doorSightRoomIds": ["f1_kitchen"],
-      "wallAdjacentRoomIds": ["f1_courtroom"]
+      "wallAdjacentRoomIds": ["f1_courtroom"],
+      "roomBounds": [710, 137, 799, 324]
     },
     {
       "id": "f1_kitchen",
@@ -225,7 +237,8 @@
       "y": 116,
       "wing": "1F • Timur",
       "selectable": true,
-      "isOutdoor": false
+      "isOutdoor": false,
+      "roomBounds": [710, 94, 799, 134]
     },
     {
       "id": "f1_courtroom",
@@ -237,7 +250,8 @@
       "wing": "1F • Timur",
       "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f1_dining_hall"]
+      "wallAdjacentRoomIds": ["f1_dining_hall"],
+      "roomBounds": [801, 101, 962, 395]
     },
 
     {
@@ -250,7 +264,8 @@
       "wing": "Luar • Selatan",
       "selectable": true,
       "isOutdoor": true,
-      "labelOffset": [0, -18]
+      "labelOffset": [0, -18],
+      "roomBounds": [240, 444, 475, 488]
     },
     {
       "id": "ext_west_path",
@@ -272,7 +287,8 @@
       "y": 36,
       "wing": "Luar • Barat Laut",
       "selectable": true,
-      "isOutdoor": true
+      "isOutdoor": true,
+      "roomBounds": [148, 11, 283, 56]
     },
     {
       "id": "ext_sunroom",
@@ -283,7 +299,8 @@
       "y": 60,
       "wing": "Luar • Utara",
       "selectable": true,
-      "isOutdoor": true
+      "isOutdoor": true,
+      "roomPolygon": [[332, 79], [332, 60], [385, 28], [428, 28], [478, 60], [478, 79]]
     },
     {
       "id": "ext_guesthouse_yard",
@@ -307,7 +324,8 @@
       "wing": "Guesthouse",
       "selectable": true,
       "isOutdoor": true,
-      "labelOffset": [0, -24]
+      "labelOffset": [0, -24],
+      "roomBounds": [725, 14, 792, 56]
     },
     {
       "id": "ext_water_room",
@@ -319,7 +337,8 @@
       "wing": "Guesthouse",
       "selectable": true,
       "isOutdoor": true,
-      "labelOffset": [0, -24]
+      "labelOffset": [0, -24],
+      "roomBounds": [810, 14, 880, 56]
     },
     {
       "id": "ext_earth_room",
@@ -331,7 +350,8 @@
       "wing": "Guesthouse",
       "selectable": true,
       "isOutdoor": true,
-      "labelOffset": [0, -24]
+      "labelOffset": [0, -24],
+      "roomBounds": [896, 14, 964, 56]
     },
 
     {
@@ -347,7 +367,8 @@
       "isChokepoint": true,
       "doorSightRoomIds": ["f2_recreation", "f2_atelier"],
       "wallAdjacentRoomIds": ["f2_library"],
-      "labelOffset": [0, -34]
+      "labelOffset": [0, -34],
+      "roomBounds": [485, 81, 637, 391]
     },
     {
       "id": "f2_south_corridor",
@@ -382,7 +403,8 @@
       "y": 207,
       "wing": "2F • Barat",
       "selectable": true,
-      "isOutdoor": false
+      "isOutdoor": false,
+      "roomPolygon": [[194, 125], [480, 125], [480, 194], [348, 194], [348, 301], [194, 301]]
     },
     {
       "id": "f2_atelier",
@@ -394,7 +416,8 @@
       "wing": "2F • Barat Daya",
       "selectable": true,
       "isOutdoor": false,
-      "labelOffset": [-28, -28]
+      "labelOffset": [-28, -28],
+      "roomBounds": [376, 303, 480, 394]
     },
     {
       "id": "f2_library",
@@ -407,7 +430,8 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f2_hall"],
-      "labelOffset": [0, -54]
+      "labelOffset": [0, -54],
+      "roomBounds": [640, 185, 799, 391]
     }
   ],
   "edges": [

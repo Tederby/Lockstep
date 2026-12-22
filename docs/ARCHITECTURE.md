@@ -30,8 +30,8 @@ lockstep/
   - Modules: `types.ts`, `rng.ts`, `graph.ts`, `tasks.ts`, `gimmickResolver.ts`, `intel.ts`, `simulation.ts`, `gameState.ts`, `balanceSim.ts`.
 - **`src/renderer/` (`@napi-rs/canvas` — Diegetic Gothic Investigation Style)**
   - `avatarCache.ts`: Pre-fetches Discord player avatars (`64×64`) once at `startMatch()` into RAM with vintage ink monogram fallback.
-  - `baseMap.ts`: Composites `assets/maps/{1f,b1f,2f}.png` into a `1280×968` aged-parchment folio with code-rendered serif room labels and 2D bounding-box `LabelPlacer`.
-  - `mapRenderer.ts`: Renders Public Overview, Good Personal (3-tier clue markers: `?`, `×N`, PFP+Name), and Devil Tactical (High-Risk Task Radar, verdigris Safe Alibi wash, teammate sepia dashed paths, 3-tier Witness Halos) WebP folios.
+  - `baseMap.ts`: Composites `assets/maps/{1f,2f,b1f}.png` into a `1280×1024` aged-parchment folio (`1F` top hero, `2F` bottom-left, `B1F` bottom-right, legend footer strip) and exports `drawRoomLabels()` + 2D bounding-box `LabelPlacer`.
+  - `mapRenderer.ts`: Enforces 5-layer z-order (floorplans → full-room `roomBounds`/`roomPolygon` washes → routes, endpoint pins & non-crossing curved dashed stair connectors → room names → topmost PFP/names & `?`/`×N` icons) with zero tick stamps and a ruled bottom Diegetic Legend bar.
   - `eventCards.ts`: Renders compact `760×340` Diegetic parchment WebP Event Cards (`renderBriefingCard`, `renderCorpseEventCard`, `renderVoteVerdictCard`, `renderGameOverCard`) using font-independent vector wax-seal emblems (`drawSealEmblem`).
   - `cache.ts`: `RoundRenderCache` stores `publicBuffer`, `eventCardBuffer`, and per-player WebP `Buffer`s in RAM (`< 450 KB` folios, `< 100 KB` event cards).
 - **`src/discord/` & `src/index.ts`**
