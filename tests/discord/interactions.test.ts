@@ -141,7 +141,7 @@ describe('Discord Ephemeral Interaction Safety (3s Deadline, Stale Panels, RAM C
       guild,
       customId: CUSTOM_IDS.NIGHT_STANDBY,
       user: { id: 'u1' },
-      values: ['atelier'],
+      values: ['f2_atelier'],
       update: vi.fn(async () => undefined)
     } as unknown as StringSelectMenuInteraction;
     await handleSelectMenuInteraction(staleSelect, controller);

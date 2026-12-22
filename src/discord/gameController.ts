@@ -1,6 +1,6 @@
 import { ChannelType, type Client, type Guild, type VoiceState } from 'discord.js';
 import { createDefaultConfig } from '../config/defaults.js';
-import { loadDefaultMap } from '../config/mapLoader.js';
+import { getSelectableNodes, loadDefaultMap } from '../config/mapLoader.js';
 import { getTheme, listThemeIds } from '../config/themes.js';
 import {
   castVote,
@@ -18,6 +18,7 @@ import {
   updateLobbyConfig
 } from '../engine/gameState.js';
 import type { GameResult, GameState, MapDefinition, NightIntent } from '../engine/types.js';
+import { AvatarCache } from '../renderer/avatarCache.js';
 import { RoundRenderCache } from '../renderer/cache.js';
 import type { GuildStore } from './guildStore.js';
 import type { DashboardManager } from './dashboardManager.js';
@@ -37,6 +38,7 @@ export interface GuildSession {
   guildId: string;
   state: GameState;
   renderCache: RoundRenderCache;
+  avatarCache: AvatarCache;
   drafts: Map<string, NightActionDraft>;
   phaseTimer: NodeJS.Timeout | null;
   phaseEndsAtUnix?: number;
@@ -88,6 +90,7 @@ export class GameController {
         guildId,
         state: createInitialGameState(createDefaultConfig(), this.map, seed),
         renderCache: new RoundRenderCache(),
+        avatarCache: new AvatarCache(),
         drafts: new Map(),
         phaseTimer: null,
         transitioning: false,
@@ -151,6 +154,7 @@ export class GameController {
     if (existing) {
       this.clearTimer(existing);
       existing.renderCache.clear();
+      existing.avatarCache.clear();
       existing.drafts.clear();
     }
 
@@ -163,6 +167,7 @@ export class GameController {
       guildId: guild.id,
       state: createInitialGameState(prevConfig, this.map, seed),
       renderCache: new RoundRenderCache(),
+      avatarCache: new AvatarCache(),
       drafts: new Map(),
       phaseTimer: null,
       transitioning: false,
@@ -323,6 +328,19 @@ export class GameController {
 
     session.drafts.clear();
     session.renderCache.clear();
+    session.avatarCache.clear();
+
+    // Pre-fetch Discord avatars ONCE at match start into RAM so Night -> Day render makes zero network calls
+    const vcMembers = await this.voice.listVoiceMembers(guild, binding.voiceChannelId);
+    const avatarEntries = vcMembers
+      .filter((m) => session.state.players[m.id] && typeof m.displayAvatarURL === 'function')
+      .map((m) => ({
+        playerId: m.id,
+        avatarUrl: m.displayAvatarURL({ extension: 'png', size: 64 })
+      }));
+    if (avatarEntries.length > 0) {
+      await session.avatarCache.prefetchFromUrls(avatarEntries);
+    }
 
     // Provision Evil & Graveyard private threads inside Dashboard channel
     const dashboardCh = await guild.channels.fetch(binding.dashboardChannelId).catch(() => null);
@@ -352,10 +370,13 @@ export class GameController {
     let draft = session.drafts.get(playerId);
     if (!draft) {
       const existingIntent = session.state.nightIntents[playerId];
+      const fallbackRoom =
+        getSelectableNodes(this.map).find((n) => n.id !== this.map.hubNodeId)?.id ??
+        this.map.hubNodeId;
       draft = {
         standbyRoomId:
           existingIntent?.standbyRoomId ??
-          (session.state.round === 1 ? 'main_corridor' : player.currentRoom),
+          (session.state.round === 1 ? fallbackRoom : player.currentRoom),
         performTask: existingIntent?.performTask ?? false,
         killTargetId: existingIntent?.killTargetId,
         protectTargetId: existingIntent?.protectTargetId,
@@ -427,10 +448,12 @@ export class GameController {
       session.state = nextState;
       session.drafts.clear();
 
-      // 2. PRE-RENDER ALL PNG MAPS INTO RAM BEFORE UNMUTING FOR DAY (3-second latency invariant!)
+      // 2. PRE-RENDER ALL 3-FLOOR FOLIO WEBP MAPS INTO RAM BEFORE UNMUTING FOR DAY (3-second latency invariant!)
       await session.renderCache.preRenderRound(this.map, simulation, session.state.players, {
         baseMapPath: this.baseMapPath,
-        themeTitle: theme.title
+        themeTitle: theme.title,
+        avatarCache: session.avatarCache,
+        format: 'webp'
       });
 
       // 3. Move night victims to Graveyard thread & lock Evil thread for Day

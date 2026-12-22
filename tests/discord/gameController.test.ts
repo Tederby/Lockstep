@@ -118,7 +118,7 @@ describe('GameController Lifecycle, Concurrency & Timers', () => {
 
     // All 4 alive players lock their night intents -> final submit auto-transitions to DAY_REPORT
     for (const id of ['u1', 'u2', 'u3', 'u4']) {
-      controller.getOrCreateDraft('g1', id)!.standbyRoomId = 'atelier';
+      controller.getOrCreateDraft('g1', id)!.standbyRoomId = 'f2_atelier';
       await controller.lockPlayerNightIntent(guild, id);
     }
 

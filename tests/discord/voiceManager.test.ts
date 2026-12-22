@@ -83,7 +83,7 @@ describe('VoiceManager Mute Matrix & Error Resilience', () => {
           spectator: false,
           role: 'civilian',
           faction: 'GOOD',
-          currentRoom: 'cell_block',
+          currentRoom: 'b1f_cell_block',
           lastProtectedTargetId: null,
           deathRound: null,
           deathCause: null
@@ -95,7 +95,7 @@ describe('VoiceManager Mute Matrix & Error Resilience', () => {
           spectator: false,
           role: 'civilian',
           faction: 'GOOD',
-          currentRoom: 'infirmary',
+          currentRoom: 'f1_infirmary',
           lastProtectedTargetId: null,
           deathRound: 1,
           deathCause: 'night_kill'
@@ -107,7 +107,7 @@ describe('VoiceManager Mute Matrix & Error Resilience', () => {
           spectator: true,
           role: null,
           faction: null,
-          currentRoom: 'courtroom_lift',
+          currentRoom: 'f1_entrance_hall',
           lastProtectedTargetId: null,
           deathRound: null,
           deathCause: null
@@ -119,7 +119,7 @@ describe('VoiceManager Mute Matrix & Error Resilience', () => {
           spectator: false,
           role: 'killer',
           faction: 'EVIL',
-          currentRoom: 'atelier',
+          currentRoom: 'f2_atelier',
           lastProtectedTargetId: null,
           deathRound: null,
           deathCause: null

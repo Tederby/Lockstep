@@ -34,7 +34,8 @@ export const CUSTOM_IDS = {
   NIGHT_STANDBY: 'ls:night_standby',
   NIGHT_KILL: 'ls:night_kill',
   NIGHT_PROTECT: 'ls:night_protect',
-  NIGHT_INSPECT: 'ls:night_inspect',
+  NIGHT_INSPECT_ROOM: 'ls:night_inspect_room',
+  NIGHT_INSPECT_PLAYER: 'ls:night_inspect_player',
   NIGHT_TASK_TOGGLE: 'ls:night_task_toggle',
   NIGHT_SUBMIT: 'ls:night_submit',
   VOTE_SELECT: 'ls:vote_select'
@@ -265,8 +266,9 @@ export class DashboardManager {
       // Attach pre-rendered Public Map buffer from RAM cache (ZERO on-demand rendering!)
       const pubBuf = renderCache.getPublicMap();
       if (pubBuf) {
-        files.push(new AttachmentBuilder(pubBuf, { name: 'lockstep-public.png' }));
-        embed.setImage('attachment://lockstep-public.png');
+        const ext = renderCache.getFormat();
+        files.push(new AttachmentBuilder(pubBuf, { name: `lockstep-public.${ext}` }));
+        embed.setImage(`attachment://lockstep-public.${ext}`);
       }
     }
 

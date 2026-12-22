@@ -9,6 +9,7 @@ import {
   type ButtonInteraction,
   type StringSelectMenuInteraction
 } from 'discord.js';
+import { getSelectableNodes } from '../config/mapLoader.js';
 import { getTheme } from '../config/themes.js';
 import { getAlivePlayers } from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
@@ -93,14 +94,15 @@ function buildNightActionPanel(
     ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>
   > = [];
 
-  // 1. Standby Room selector (all 9 rooms)
+  // 1. Standby Room selector (all 24 selectable destination rooms across B1F, 1F, Exterior, and 2F)
+  const selectableRooms = getSelectableNodes(controller.map);
   const standbySelect = new StringSelectMenuBuilder()
     .setCustomId(CUSTOM_IDS.NIGHT_STANDBY)
     .setPlaceholder('Pilih Ruang Standby Malam Ini')
     .addOptions(
-      controller.map.nodes.map((node) => ({
+      selectableRooms.slice(0, 25).map((node) => ({
         label: node.name,
-        description: node.isChokepoint ? `${node.wing} • Persimpangan` : node.wing,
+        description: node.isOutdoor ? `${node.wing} • Area Luar` : node.wing,
         value: node.id,
         default: draft.standbyRoomId === node.id
       }))
@@ -140,28 +142,34 @@ function buildNightActionPanel(
       components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(protectSelect));
     }
   } else if (player.role === 'analyst') {
-    const inspectOptions: Array<{ label: string; description: string; value: string; default: boolean }> = [
-      ...controller.map.nodes.map((n) => ({
-        label: `[Ruang] ${n.name}`,
-        description: 'Lihat siapa saja yang melintas di ruangan ini',
-        value: `room:${n.id}`,
-        default: draft.inspectMode === 'room' && draft.inspectTargetId === n.id
-      })),
-      ...alive
-        .filter((p) => p.id !== playerId)
-        .map((p) => ({
-          label: `[Pemain] ${p.displayName}`,
-          description: 'Lacak jejak pergerakan ruangan pemain ini',
-          value: `player:${p.id}`,
-          default: draft.inspectMode === 'player' && draft.inspectTargetId === p.id
+    const roomSelect = new StringSelectMenuBuilder()
+      .setCustomId(CUSTOM_IDS.NIGHT_INSPECT_ROOM)
+      .setPlaceholder('Pantau 1 Ruangan (Lihat Pengunjung)')
+      .addOptions(
+        selectableRooms.slice(0, 25).map((n) => ({
+          label: n.name,
+          description: 'Lihat siapa saja yang melintas di ruangan ini',
+          value: n.id,
+          default: draft.inspectMode === 'room' && draft.inspectTargetId === n.id
         }))
-    ].slice(0, 25);
+      );
+    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(roomSelect));
 
-    const inspectSelect = new StringSelectMenuBuilder()
-      .setCustomId(CUSTOM_IDS.NIGHT_INSPECT)
-      .setPlaceholder('Pantau 1 Ruangan atau 1 Pemain')
-      .addOptions(inspectOptions);
-    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(inspectSelect));
+    const otherAlive = alive.filter((p) => p.id !== playerId);
+    if (otherAlive.length > 0) {
+      const playerSelect = new StringSelectMenuBuilder()
+        .setCustomId(CUSTOM_IDS.NIGHT_INSPECT_PLAYER)
+        .setPlaceholder('ATAU Pantau 1 Pemain (Lacak Jejak)')
+        .addOptions(
+          otherAlive.slice(0, 25).map((p) => ({
+            label: p.displayName,
+            description: 'Lacak jejak pergerakan ruangan pemain ini',
+            value: p.id,
+            default: draft.inspectMode === 'player' && draft.inspectTargetId === p.id
+          }))
+        );
+      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(playerSelect));
+    }
   }
 
   // 3. Action buttons (Task 1-click toggle + Submit Lock)
@@ -381,9 +389,12 @@ export async function handleButtonInteraction(
     const player = session.state.players[interaction.user.id];
     const nodeMap = getNodeMap(controller.map);
 
+    const ext = session.renderCache.getFormat();
     if (!player || player.spectator || !player.alive) {
       const pubBuf = session.renderCache.getPublicMap();
-      const files = pubBuf ? [new AttachmentBuilder(pubBuf, { name: 'lockstep-public.png' })] : [];
+      const files = pubBuf
+        ? [new AttachmentBuilder(pubBuf, { name: `lockstep-public.${ext}` })]
+        : [];
       await interaction.reply({
         content: '👀 Kamu hanya melihat **Peta Publik** karena berstatus Penonton / sudah gugur.',
         files,
@@ -393,7 +404,9 @@ export async function handleButtonInteraction(
     }
 
     const buf = session.renderCache.getPlayerMap(player.id);
-    const files = buf ? [new AttachmentBuilder(buf, { name: 'lockstep-personal.png' })] : [];
+    const files = buf
+      ? [new AttachmentBuilder(buf, { name: `lockstep-personal.${ext}` })]
+      : [];
 
     const goodIntel = sim.goodIntelByPlayer[player.id];
     const evilIntel = sim.evilIntelByPlayer[player.id];
@@ -401,14 +414,14 @@ export async function handleButtonInteraction(
 
     if (goodIntel) {
       const routeNodes = goodIntel.path.waypoints
-        .map((w) => `${nodeMap.get(w.roomId)?.shortLabel ?? w.roomId} (T${w.tick})`)
+        .map((w) => `${nodeMap.get(w.roomId)?.shortLabel ?? w.roomId} (t${w.tick})`)
         .join(' → ');
       logLines.push(`🧭 **Rute Kamu:** ${routeNodes}`);
 
       if (goodIntel.sightings.length === 0) {
-        logLines.push('👁️ **Perpapasan:** Tidak berpapasan dengan siapa pun semalam.');
+        logLines.push('👁️ **Petunjuk Malam:** Tidak melihat atau mendengar siapa pun semalam.');
       } else {
-        logLines.push('👁️ **Perpapasan:**');
+        logLines.push('👁️ **Petunjuk Malam:**');
         for (const s of goodIntel.sightings) {
           const where =
             s.kind === 'same_node' && s.nodeId
@@ -416,7 +429,16 @@ export async function handleButtonInteraction(
               : s.edge
                 ? `koridor ${nodeMap.get(s.edge[0])?.shortLabel ?? s.edge[0]} ↔ ${nodeMap.get(s.edge[1])?.shortLabel ?? s.edge[1]}`
                 : 'koridor';
-          logLines.push(`• **T${s.tick}** di **${where}**: melihat **${s.otherDisplayName}**`);
+          if (s.clueType === 'explicit') {
+            const verb = s.source === 'door_sight' ? 'melihat lewat pintu' : 'berpapasan dengan';
+            logLines.push(`• **t${s.tick}** di **${where}**: ${verb} **${s.otherDisplayName}** *(Eksplisit)*`);
+          } else if (s.source === 'wall_audio') {
+            logLines.push(
+              `• **t${s.tick}** dari balik dinding **${where}**: terdengar suara **${s.count} orang** *(Implisit — tanpa identitas)*`
+            );
+          } else {
+            logLines.push(`• **t${s.tick}** di **${where}**: siluet gelap tanpa identitas *(Implisit)*`);
+          }
         }
       }
 
@@ -437,7 +459,7 @@ export async function handleButtonInteraction(
       }
     } else if (evilIntel) {
       const routeNodes = evilIntel.path.waypoints
-        .map((w) => `${nodeMap.get(w.roomId)?.shortLabel ?? w.roomId} (T${w.tick})`)
+        .map((w) => `${nodeMap.get(w.roomId)?.shortLabel ?? w.roomId} (t${w.tick})`)
         .join(' → ');
       logLines.push(`🩸 **Rute Aslimu:** ${routeNodes}`);
 
@@ -445,42 +467,53 @@ export async function handleButtonInteraction(
         const roomName = nodeMap.get(evilIntel.killSummary.roomId)?.name ?? evilIntel.killSummary.roomId;
         logLines.push(
           evilIntel.killSummary.blocked
-            ? `🛡️ **Cegat Tertangkis:** Serangan ke **${evilIntel.killSummary.targetName}** di **${roomName}** (T${evilIntel.killSummary.tick}) ditahan Pengawal!`
-            : `🗡️ **Eliminasi Sukses:** **${evilIntel.killSummary.targetName}** di **${roomName}** (T${evilIntel.killSummary.tick}).`
+            ? `🛡️ **Cegat Tertangkis:** Serangan ke **${evilIntel.killSummary.targetName}** di **${roomName}** (t${evilIntel.killSummary.tick}) ditahan Pengawal!`
+            : `🗡️ **Eliminasi Sukses:** **${evilIntel.killSummary.targetName}** di **${roomName}** (t${evilIntel.killSummary.tick}).`
         );
       }
 
+      const explicitW = evilIntel.witnessAlerts.filter((w) => w.clueType === 'explicit');
+      const implicitW = evilIntel.witnessAlerts.filter((w) => w.clueType === 'implicit');
+
       if (evilIntel.witnessAlerts.length === 0) {
-        logLines.push('🟢 **Saksi Hidup (Halo Merah):** 0 saksi! Tidak ada kubu baik yang melihatmu.');
+        logLines.push('🟢 **Saksi Hidup:** 0 saksi! Tidak ada kubu baik yang melihat atau mendengarmu.');
       } else {
-        logLines.push('🔴 **Saksi Hidup (Halo Merah — Hati-hati!):**');
-        for (const w of evilIntel.witnessAlerts) {
-          const loc =
-            w.kind === 'same_node' && w.nodeId
-              ? nodeMap.get(w.nodeId)?.name ?? w.nodeId
-              : w.edge
-                ? `koridor ${nodeMap.get(w.edge[0])?.shortLabel ?? w.edge[0]} ↔ ${nodeMap.get(w.edge[1])?.shortLabel ?? w.edge[1]}`
-                : 'koridor';
-          const maskNote = w.obscuredByBlackout ? ' _(hanya lihat siluet gelap)_' : '';
-          logLines.push(`• **${w.witnessDisplayName}** melihatmu di **${loc}** pada **T${w.tick}**${maskNote}`);
+        if (explicitW.length > 0) {
+          logLines.push('🔴 **Saksi Langsung (Identitasmu Terlihat!):**');
+          for (const w of explicitW) {
+            const loc =
+              w.kind === 'same_node' && w.nodeId
+                ? nodeMap.get(w.nodeId)?.name ?? w.nodeId
+                : w.edge
+                  ? `koridor ${nodeMap.get(w.edge[0])?.shortLabel ?? w.edge[0]} ↔ ${nodeMap.get(w.edge[1])?.shortLabel ?? w.edge[1]}`
+                  : 'koridor';
+            logLines.push(`• **${w.witnessDisplayName}** melihatmu di **${loc}** pada **t${w.tick}**`);
+          }
+        }
+        if (implicitW.length > 0) {
+          logLines.push('🟡 **Hanya Terdengar / Siluet (Identitasmu Aman):**');
+          for (const w of implicitW) {
+            const loc = w.nodeId ? nodeMap.get(w.nodeId)?.name ?? w.nodeId : 'koridor';
+            logLines.push(`• **${w.witnessDisplayName}** hanya mendengar/melihat siluet di **${loc}** (t${w.tick})`);
+          }
         }
       }
 
-      const emptyNames = evilIntel.safeAlibiZones.emptyNodeIds.map(
-        (nid) => nodeMap.get(nid)?.name ?? nid
-      );
+      const emptyNames = evilIntel.safeAlibiZones.emptyNodeIds
+        .slice(0, 8)
+        .map((nid) => nodeMap.get(nid)?.shortLabel ?? nid);
       logLines.push(
         emptyNames.length > 0
-          ? `🟢 **Zona Alibi Aman (0 Pengunjung):** ${emptyNames.join(', ')}`
+          ? `🟢 **Zona Alibi Aman (0 Pengunjung):** ${emptyNames.join(', ')}${evilIntel.safeAlibiZones.emptyNodeIds.length > 8 ? ` (+${evilIntel.safeAlibiZones.emptyNodeIds.length - 8} lainnya di peta)` : ''}`
           : '🟡 **Zona Alibi Aman:** Semua ruangan sempat dikunjungi semalam.'
       );
     }
 
     const embed = new EmbedBuilder()
-      .setColor(player.faction === 'EVIL' ? 0xf43f5e : 0x22d3ee)
-      .setTitle(`🗺️ Peta & Log Pagi — Ronde ${sim.round}`)
+      .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x5c4b3b)
+      .setTitle(`🗺️ Peta & Catatan Investigasi — Ronde ${sim.round}`)
       .setDescription(logLines.join('\n'))
-      .setImage('attachment://lockstep-personal.png');
+      .setImage(`attachment://lockstep-personal.${ext}`);
 
     await interaction.reply({
       embeds: [embed],
@@ -602,12 +635,12 @@ export async function handleSelectMenuInteraction(
     draft.killTargetId = value;
   } else if (id === CUSTOM_IDS.NIGHT_PROTECT) {
     draft.protectTargetId = value;
-  } else if (id === CUSTOM_IDS.NIGHT_INSPECT) {
-    const [mode, targetId] = value.split(':');
-    if ((mode === 'room' || mode === 'player') && targetId) {
-      draft.inspectMode = mode;
-      draft.inspectTargetId = targetId;
-    }
+  } else if (id === CUSTOM_IDS.NIGHT_INSPECT_ROOM) {
+    draft.inspectMode = 'room';
+    draft.inspectTargetId = value;
+  } else if (id === CUSTOM_IDS.NIGHT_INSPECT_PLAYER) {
+    draft.inspectMode = 'player';
+    draft.inspectTargetId = value;
   }
 
   const panel = buildNightActionPanel(controller, session, interaction.user.id, draft);
