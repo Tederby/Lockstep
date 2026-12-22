@@ -9,8 +9,9 @@ import {
 } from '../../src/discord/soundManager.js';
 
 describe('VoiceSoundManager & Procedural Gothic SFX', () => {
-  it('synthesizes deterministic stereo 16-bit LE PCM buffers for all 9 cues', () => {
-    expect(SFX_CATALOG).toHaveLength(9);
+  it('synthesizes deterministic stereo 16-bit LE PCM buffers for all 10 cues', () => {
+    expect(SFX_CATALOG).toHaveLength(10);
+    expect(SFX_CATALOG.some((c) => c.cue === 'footstep')).toBe(true);
     for (const meta of SFX_CATALOG) {
       const pcmA = synthesizeCuePcm(meta.cue);
       const pcmB = synthesizeCuePcm(meta.cue);

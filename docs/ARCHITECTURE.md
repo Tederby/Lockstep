@@ -37,7 +37,7 @@ lockstep/
   - `eventCards.ts`: Renders compact `760×340` Diegetic parchment WebP Event Cards (`renderBriefingCard`, `renderCorpseEventCard`, `renderVoteVerdictCard`, `renderGameOverCard`) using font-independent vector wax-seal emblems (`drawSealEmblem`).
   - `cache.ts`: `RoundRenderCache` stores `publicBuffer`, `spectatorBuffer` (single shared omniscient folio per step), `eventCardBuffer`, and per-player WebP `Buffer`s in RAM (`< 450 KB` folios, `< 100 KB` event cards).
 - **`src/discord/` & `src/index.ts`**
-  - Single-Message Dashboard (`dashboardManager.ts`), ephemeral/public interaction routing (`interactions.ts`), v2 phase orchestration & Host/DC management (`gameController.ts`), dynamic `memberRoleId`/`@everyone` overwrites (`permissions.ts`), guild binding persistence (`guildStore.ts`), slash commands (`setupCommand.ts`), Private Threads (`threadManager.ts`), VC mute sync (`voiceManager.ts`), non-blocking VC phase SFX (`soundManager.ts`), and gateway bootstrap (`bot.ts`).
+  - Single-Message Dashboard (`dashboardManager.ts`), ephemeral/public interaction routing (`interactions.ts`), shared pre-rendered map payload builder (`personalMapPayload.ts`), v2 phase orchestration & Host/DC management (`gameController.ts`), dynamic `memberRoleId`/`@everyone` overwrites (`permissions.ts`), guild binding persistence (`guildStore.ts`), slash commands (`setupCommand.ts`), Private Threads (`threadManager.ts`), VC mute sync (`voiceManager.ts`), non-blocking VC phase SFX (`soundManager.ts`), and gateway bootstrap (`bot.ts`).
 
 ## 3. Single-Channel Dashboard, Latency & Recovery Invariants
 
@@ -54,7 +54,8 @@ lockstep/
   - `Events.ClientReady` runs `sweepStartupVoiceUnmute()` across all persisted guild bindings in `data/guilds.json` so unexpected restarts never leave VC participants permanently Server-Muted.
   - Active in-game VC disconnects are tracked via `disconnectedPlayerIds` (marked `🔌` on the Dashboard) and mute state is resynced on rejoin.
 - **Dev Test Mode & Virtual Bot AI Safety:**
-  - `DevTestSettings` (`enabled`, `targetTotalPlayers: 4 | 6 | 8 | 10`, `humanRoleOverride: 'random' | 'civilian' | 'devil'`) disables all automatic `phaseTimer` scheduling and auto-advances so testers step manually via **`⏭️ Next Phase`** (`GameController.advanceDevTestPhase()`).
+  - `DevTestSettings` (`enabled`, `targetTotalPlayers: 4 | 6 | 8 | 10`, `humanRoleOverride: 'random' | 'civilian' | 'devil'`, `pacingMode: 'manual' | 'auto'`) supports live mid-test switching between manual (`⏭️ Next Phase`, timers cleared) and auto (timers active, Bot AI resolves automatically once alive humans submit/vote) on a dedicated Dashboard ActionRow.
+  - Per-player `stepEphemerals` and `panelEphemerals` auto-delete stale replies (`deleteReply()`) and auto-push each step's pre-rendered personal map via `editReply()` (with `followUp` fallback if dismissed) when `resolveCurrentStep()` finishes.
   - Virtual `isBotAi` players are skipped in `avatarCache.prefetchFromUrls()` and Discord thread `members.add()` calls; Lobby config is exposed via a 5-row ephemeral dropdown panel (**`⚙️ Pengaturan Sesi`**).
 - **Private Thread Lifecycle (`src/discord/threadManager.ts`):**
   - **`Devil — Ruang Gelap`**: Created **only when total Devils `>= 2`** (including Bot AI Devils in Dev Test; only human Devil IDs are added as members), unlocked during `ROAMING_STEP`/`ROAMING_PAUSE`, locked during `BRIEFING_MEETING`, `DAY_REPORT`, `DISCUSSION_VOTE`, and `VOTE_RESULT`.

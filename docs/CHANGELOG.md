@@ -1,5 +1,16 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Auto-Push Zero-Stack Ephemerals, `footstep` SFX, Live Dev Test Pacing & Dashboard Polish
+- **Zero-Stack Ephemerals & Auto-Push Step Maps (`src/discord/personalMapPayload.ts`, `src/discord/gameController.ts`, `src/discord/interactions.ts`):**
+  - Extracted `buildPersonalMapPayload()` into `personalMapPayload.ts` so `GameController` and `interactions.ts` share the exact pre-rendered personal/spectator map formatter without circular imports.
+  - Added per-player `stepEphemerals` & `panelEphemerals` tracking with automatic `deleteReply()` cleanup on stale replies (including `CHECK_ROLE` when invoked in Lobby/as Spectator) and automatic `editReply()` push (with `followUp` fallback if dismissed) when `resolveCurrentStep()` finishes — players only need to pick from the dropdown.
+- **`footstep` SFX Cue & `🗺️ Jejak` Button (`src/discord/soundManager.ts`, `src/config/themes.ts`, `assets/sfx/README.md`):**
+  - Added 10th cue `footstep` (wired to `ROAMING_PAUSE` right after `preRenderStep`, with procedural fallback and matching `assets/sfx/footstep.mp3`) and renamed `"Hasil & Peta Pribadi"` to **`🗺️ Jejak`**.
+- **Live Dev Test Pacing (`Manual` / `Auto`) & Compact Dashboard (`src/discord/gameController.ts`, `src/discord/dashboardManager.ts`, `src/discord/setupCommand.ts`):**
+  - Added `pacingMode: 'manual' | 'auto'` (optional `pacing` option on `/lockstep dev-test`) and live Host-gated `DEV_PACING_TOGGLE` (`toggleDevTestPacing()` starts/clears active phase timers immediately mid-match; `auto` mode triggers Bot AI actions automatically once all alive humans submit/vote).
+  - Compacted Dashboard player status lists to inline `·` format, clarified `ROAMING_PAUSE` feedback, and separated Dev Test controls into a dedicated ActionRow.
+- **Verification & Tests:** Extended `tests/discord/soundManager.test.ts`, `tests/discord/gameController.test.ts`, and `tests/discord/interactions.test.ts`. `npm run typecheck`, `npm run build`, and `npm test` (**10 suites, 39/39 passing**).
+
 ## 2026-12-22 — Voice Channel Phase SFX Indicators (`VoiceSoundManager`)
 - **Dependencies & Assets (`package.json`, `assets/sfx/README.md`):** Installed `@discordjs/voice`, `libsodium-wrappers`, `opusscript`, `@snazzah/davey`, and `ffmpeg-static` (verified via `generateDependencyReport()`), and added `assets/sfx/README.md` cataloging all 9 custom SFX filenames (`briefing`, `roaming_start`, `roaming_step`, `corpse_found`, `day_report`, `vote_open`, `vote_verdict`, `gameover_good`, `gameover_evil`).
 - **Config & Sound Engine (`src/engine/types.ts`, `src/config/defaults.ts`, `src/discord/soundManager.ts`):** Added `voiceSfxEnabled` (default `true`) on `GameConfig`, plus non-blocking `VoiceSoundManager` (joins VC with `selfDeaf: true`, auto-selects custom `.ogg` > `.mp3` > `.wav` files, falls back to built-in deterministic 48 kHz stereo gothic PCM synthesis, graceful error handling and `.unref()` scheduled disconnect).

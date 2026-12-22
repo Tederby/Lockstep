@@ -18,6 +18,7 @@ export type SfxCue =
   | 'briefing'
   | 'roaming_start'
   | 'roaming_step'
+  | 'footstep'
   | 'corpse_found'
   | 'day_report'
   | 'vote_open'
@@ -50,6 +51,12 @@ export const SFX_CATALOG: readonly SfxCueMeta[] = [
     label: 'Ganti Langkah Roaming',
     trigger: 'Saat berpindah ke Langkah 2, 3, 4 dst.',
     recommendedStyle: 'Chime jam saku atau lonceng tipis singkat (~0.5–1 detik)'
+  },
+  {
+    cue: 'footstep',
+    label: 'Langkah Kaki Roaming',
+    trigger: 'Saat langkah Roaming selesai dan masuk jeda (ROAMING_PAUSE)',
+    recommendedStyle: 'Derap langkah kaki di lorong manor (~1–2 detik)'
   },
   {
     cue: 'corpse_found',
@@ -167,6 +174,14 @@ export function synthesizeCuePcm(cue: SfxCue): Buffer {
     case 'roaming_step':
       buf = writeStereoPcm(0.7, (t) =>
         bellTone(t, 0, 587.33, 5.2) * 0.6 + bellTone(t, 0.06, 880, 6.2) * 0.35
+      );
+      break;
+    case 'footstep':
+      buf = writeStereoPcm(1.4, (t) =>
+        gavelKnock(t, 0.04, 2.1) * 0.55 +
+        gavelKnock(t, 0.38, 3.4) * 0.5 +
+        gavelKnock(t, 0.72, 5.7) * 0.45 +
+        gavelKnock(t, 1.06, 7.2) * 0.4
       );
       break;
     case 'corpse_found':

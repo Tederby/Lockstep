@@ -1,6 +1,5 @@
 import {
   ActionRowBuilder,
-  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
@@ -12,7 +11,7 @@ import {
 import { getRoomGimmick, listRoomGimmicks } from '../config/gimmicks.js';
 import { getSelectableNodes } from '../config/mapLoader.js';
 import { getTheme, listThemeIds } from '../config/themes.js';
-import { canViewSpectatorMap, getAlivePlayers, submitStepIntent } from '../engine/gameState.js';
+import { getAlivePlayers, submitStepIntent } from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
 import type { DevilActionMode, SpectatorMapMode } from '../engine/types.js';
 import { CUSTOM_IDS } from './dashboardManager.js';
@@ -22,6 +21,7 @@ import type {
   GuildSession,
   PlayerStepDraft
 } from './gameController.js';
+import { buildPersonalMapPayload } from './personalMapPayload.js';
 
 function formatSpectatorModeLabel(mode: SpectatorMapMode): string {
   if (mode === 'all') return 'Arwah & Penonton';
@@ -168,6 +168,7 @@ function buildDevTestPanel(session: GuildSession): {
         ? theme.factions.GOOD.name
         : 'Acak';
 
+  const isAuto = dt.pacingMode === 'auto';
   const embed = new EmbedBuilder()
     .setColor(dt.enabled ? 0x3f6a58 : 0x5c4b3b)
     .setTitle('🧪 Pengaturan Mode Dev Test (Bot AI)')
@@ -176,8 +177,9 @@ function buildDevTestPanel(session: GuildSession): {
         `• Status: **${dt.enabled ? 'AKTIF' : 'NONAKTIF'}**`,
         `• Total Pemain (termasuk Bot AI): **${dt.targetTotalPlayers}**`,
         `• Override Peran Manusia: **${roleLabel}**`,
+        `• Pacing: **${isAuto ? 'Auto (Timer aktif seperti match asli)' : 'Manual (Next Phase)'}**`,
         '',
-        '*Saat aktif, kursi kosong diisi Bot AI heuristik (deterministik) dan seluruh timer otomatis dimatikan. Gunakan tombol **⏭️ Next Phase** untuk memajukan fase.*'
+        '*Saat aktif, kursi kosong diisi Bot AI heuristik (deterministik). Pacing Manual/Auto dapat diubah live kapan saja di tengah game.*'
       ].join('\n')
     );
 
@@ -185,7 +187,12 @@ function buildDevTestPanel(session: GuildSession): {
     new ButtonBuilder()
       .setCustomId(CUSTOM_IDS.DEV_TEST_TOGGLE)
       .setLabel(dt.enabled ? 'Matikan Dev Test' : 'Aktifkan Dev Test')
-      .setStyle(dt.enabled ? ButtonStyle.Danger : ButtonStyle.Success)
+      .setStyle(dt.enabled ? ButtonStyle.Danger : ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(CUSTOM_IDS.DEV_PACING_TOGGLE)
+      .setLabel(isAuto ? '⚡ Pacing: Auto' : '⏱️ Pacing: Manual')
+      .setStyle(isAuto ? ButtonStyle.Success : ButtonStyle.Secondary)
+      .setDisabled(!dt.enabled)
   );
 
   const playersMenu = new StringSelectMenuBuilder()
@@ -459,6 +466,7 @@ export async function handleButtonInteraction(
     id === CUSTOM_IDS.LOBBY_SETTINGS ||
     id === CUSTOM_IDS.DEV_TEST_PANEL ||
     id === CUSTOM_IDS.DEV_TEST_TOGGLE ||
+    id === CUSTOM_IDS.DEV_PACING_TOGGLE ||
     id === CUSTOM_IDS.DEV_NEXT_PHASE ||
     id === CUSTOM_IDS.TOGGLE_VOICE_SFX ||
     id === CUSTOM_IDS.START_GAME
@@ -473,6 +481,7 @@ export async function handleButtonInteraction(
   }
 
   if (id === CUSTOM_IDS.GIMMICK_GUIDE) {
+    controller.registerPanelEphemeral(guild.id, interaction.user.id, interaction);
     await interaction.reply({
       embeds: [buildGimmickGuideEmbed(controller)],
       flags: MessageFlags.Ephemeral
@@ -502,6 +511,7 @@ export async function handleButtonInteraction(
       });
       return;
     }
+    controller.registerPanelEphemeral(guild.id, interaction.user.id, interaction);
     const panel = buildLobbySettingsPanel(session);
     await interaction.reply({ ...panel, flags: MessageFlags.Ephemeral });
     return;
@@ -515,8 +525,18 @@ export async function handleButtonInteraction(
       });
       return;
     }
+    controller.registerPanelEphemeral(guild.id, interaction.user.id, interaction);
     const panel = buildDevTestPanel(session);
     await interaction.reply({ ...panel, flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  if (id === CUSTOM_IDS.DEV_PACING_TOGGLE) {
+    await interaction.deferUpdate();
+    await controller.toggleDevTestPacing(guild);
+    if (session.state.phase === 'LOBBY') {
+      await interaction.editReply(buildDevTestPanel(session)).catch(() => undefined);
+    }
     return;
   }
 
@@ -596,6 +616,7 @@ export async function handleButtonInteraction(
 
   // Persistent identity card (clickable anytime)
   if (id === CUSTOM_IDS.CHECK_ROLE) {
+    controller.registerPanelEphemeral(guild.id, interaction.user.id, interaction);
     const player = session.state.players[interaction.user.id];
     const theme = getTheme(session.state.config.themeId);
     if (!player || player.spectator || !player.role || !player.faction) {
@@ -665,6 +686,7 @@ export async function handleButtonInteraction(
       });
       return;
     }
+    controller.registerPanelEphemeral(guild.id, interaction.user.id, interaction);
     const panel = buildSpecialActionPanel(controller, session, interaction.user.id, draft);
     await interaction.reply({ ...panel, flags: MessageFlags.Ephemeral });
     return;
@@ -703,185 +725,16 @@ export async function handleButtonInteraction(
 
   // VIEW_PERSONAL_MAP — STRICTLY serves pre-rendered RAM buffer (ZERO on-demand rendering!)
   if (id === CUSTOM_IDS.VIEW_PERSONAL_MAP) {
-    const sim = session.state.lastStepResult;
-    if (!sim) {
+    const payload = buildPersonalMapPayload(controller.map, session, interaction.user.id);
+    if (!payload) {
       await interaction.reply({
         content: 'Belum ada hasil langkah yang selesai.',
         flags: MessageFlags.Ephemeral
       });
       return;
     }
-
-    const player = session.state.players[interaction.user.id];
-    const nodeMap = getNodeMap(controller.map);
-    const ext = session.renderCache.getFormat();
-
-    if (!player || player.spectator || !player.alive) {
-      if (canViewSpectatorMap(session.state, interaction.user.id)) {
-        const specBuf =
-          session.renderCache.getSpectatorMap() ?? session.renderCache.getPublicMap();
-        const files = specBuf
-          ? [new AttachmentBuilder(specBuf, { name: `lockstep-spectator.${ext}` })]
-          : [];
-        const lines: string[] = [];
-
-        const aliveDevils = getAlivePlayers(session.state)
-          .filter((p) => p.faction === 'EVIL')
-          .map((p) => `**${p.displayName}**`);
-        lines.push(
-          aliveDevils.length > 0
-            ? `🔴 **Devil Hidup:** ${aliveDevils.join(', ')}`
-            : '🔴 **Devil Hidup:** _Tidak ada_'
-        );
-
-        if (sim.kills.length > 0) {
-          for (const k of sim.kills) {
-            const rName = nodeMap.get(k.roomId)?.shortLabel ?? k.roomId;
-            lines.push(`🗡️ **Eliminasi:** **${k.victimName}** di **${rName}** (${k.mode})`);
-          }
-        } else if (sim.abortedKills.length > 0) {
-          for (const ak of sim.abortedKills) {
-            const kName = session.state.players[ak.killerId]?.displayName ?? ak.killerId;
-            const rName = nodeMap.get(ak.roomId)?.shortLabel ?? ak.roomId;
-            lines.push(`⚠️ **Kill Batal:** ${kName} di **${rName}** (${ak.reason})`);
-          }
-        }
-
-        const hiddenCorpses = sim.nextCorpses.filter((c) => !c.discovered);
-        if (hiddenCorpses.length > 0) {
-          const items = hiddenCorpses.map((c) => {
-            const rName = nodeMap.get(c.roomId)?.shortLabel ?? c.roomId;
-            return `**${c.victimName}** (${rName})`;
-          });
-          lines.push(`🩸 **Mayat Tersembunyi:** ${items.join(', ')}`);
-        }
-
-        if (sim.taskCompletions.length > 0) {
-          const items = sim.taskCompletions.map((tc) => {
-            const pName = session.state.players[tc.playerId]?.displayName ?? tc.playerId;
-            const rName = nodeMap.get(tc.roomId)?.shortLabel ?? tc.roomId;
-            return `${pName} (${tc.taskTitle} @ ${rName})`;
-          });
-          lines.push(`✅ **Tugas Selesai:** ${items.join(', ')}`);
-        }
-
-        const eventLines: string[] = [];
-        for (const g of sim.gimmickOutcomes) {
-          const pName = session.state.players[g.playerId]?.displayName ?? g.playerId;
-          eventLines.push(`• ${pName} — *${g.gimmickName}*`);
-        }
-        for (const rev of sim.tkpRevisits) {
-          const pName = session.state.players[rev.playerId]?.displayName ?? rev.playerId;
-          eventLines.push(`• ${pName} — TKP ${rev.victimName} (${rev.action})`);
-        }
-        if (eventLines.length > 0) {
-          lines.push(`✨ **Gimmick/TKP:**\n${eventLines.join('\n')}`);
-        }
-
-        const embed = new EmbedBuilder()
-          .setColor(0x3f6a58)
-          .setTitle(`👁️ Peta Pengamat (Omniscient) — Siklus ${sim.cycle} · Langkah ${sim.step}`)
-          .setDescription(lines.join('\n'))
-          .setImage(`attachment://lockstep-spectator.${ext}`);
-
-        await interaction.reply({ embeds: [embed], files, flags: MessageFlags.Ephemeral });
-        return;
-      }
-
-      const pubBuf = session.renderCache.getPublicMap();
-      const files = pubBuf ? [new AttachmentBuilder(pubBuf, { name: `lockstep-public.${ext}` })] : [];
-      await interaction.reply({
-        content: '👀 Kamu hanya melihat **Denah Publik** *(Peta Pengamat tidak aktif untuk statusmu)*.',
-        files,
-        flags: MessageFlags.Ephemeral
-      });
-      return;
-    }
-
-    const buf = session.renderCache.getPlayerMap(player.id);
-    const files = buf ? [new AttachmentBuilder(buf, { name: `lockstep-personal.${ext}` })] : [];
-    const lines: string[] = [];
-    const goodIntel = sim.goodIntelByPlayer[player.id];
-    const devilIntel = sim.devilIntelByPlayer[player.id];
-
-    if (goodIntel) {
-      const startName = nodeMap.get(goodIntel.path.startRoomId)?.shortLabel ?? goodIntel.path.startRoomId;
-      const endName = nodeMap.get(goodIntel.path.endRoomId)?.shortLabel ?? goodIntel.path.endRoomId;
-      lines.push(`🧭 **Jejak Langkah Ini:** ${startName} → ${endName}`);
-
-      if (goodIntel.sightings.length === 0) {
-        lines.push('👁️ **Petunjuk 3 Tingkat:** Tidak melihat atau mendengar siapa pun.');
-      } else {
-        lines.push('👁️ **Petunjuk 3 Tingkat:**');
-        for (const s of goodIntel.sightings) {
-          const where =
-            s.source === 'edge_swap' && s.edge
-              ? `koridor ${nodeMap.get(s.edge[0])?.shortLabel ?? s.edge[0]} ↔ ${nodeMap.get(s.edge[1])?.shortLabel ?? s.edge[1]}`
-              : (nodeMap.get(s.nodeId ?? '')?.name ?? s.nodeId ?? 'koridor');
-          if (s.clueTier === 'explicit') {
-            lines.push(`• Di **${where}**: berpapasan/sekamar dengan **${s.otherDisplayName}** *(Eksplisit)*`);
-          } else if (s.clueTier === 'implicit_count') {
-            lines.push(`• Lewat pintu **${where}**: terlihat **${s.count} orang** *(Implisit Lv2)*`);
-          } else {
-            lines.push(`• Dekat **${where}**: ada **suara/kehadiran orang** *(Implisit Lv1)*`);
-          }
-        }
-      }
-
-      if (goodIntel.gimmickOutcome) {
-        lines.push(`✨ **${goodIntel.gimmickOutcome.gimmickName}:** ${goodIntel.gimmickOutcome.summary}`);
-      }
-      if (goodIntel.taskCompletion) {
-        lines.push(`✅ **Tugas Selesai (${goodIntel.taskCompletion.taskTitle}):** ${goodIntel.taskCompletion.rewardClue}`);
-      }
-      if (goodIntel.tkpRevisit) {
-        lines.push(`🔍 **Investigasi TKP:** ${goodIntel.tkpRevisit.summary}`);
-      }
-    } else if (devilIntel) {
-      const startName = nodeMap.get(devilIntel.path.startRoomId)?.shortLabel ?? devilIntel.path.startRoomId;
-      const endName = nodeMap.get(devilIntel.path.endRoomId)?.shortLabel ?? devilIntel.path.endRoomId;
-      lines.push(`🩸 **Jejak Aslimu:** ${startName} → ${endName}`);
-
-      if (devilIntel.killSummary) {
-        const roomName = nodeMap.get(devilIntel.killSummary.roomId)?.name ?? devilIntel.killSummary.roomId;
-        lines.push(`🗡️ **Eliminasi Sukses (${devilIntel.killSummary.mode}):** **${devilIntel.killSummary.targetName}** di **${roomName}**.`);
-      } else if (devilIntel.abortedKill) {
-        lines.push(`⚠️ **Aksi Kill Batal (${devilIntel.abortedKill.reason}):** Kuota kill siklus ini masih utuh.`);
-      }
-
-      if (devilIntel.highRiskTaskRoomIds.length > 0) {
-        const names = devilIntel.highRiskTaskRoomIds.map((rid) => nodeMap.get(rid)?.shortLabel ?? rid);
-        lines.push(`📡 **Radar Tugas Tinggi:** ${names.join(', ')}`);
-      }
-
-      const expW = devilIntel.witnessAlerts.filter((w) => w.clueTier === 'explicit');
-      const impW = devilIntel.witnessAlerts.filter((w) => w.clueTier !== 'explicit');
-      if (devilIntel.witnessAlerts.length === 0) {
-        lines.push('🟢 **Saksi:** 0 saksi langkah ini.');
-      } else {
-        if (expW.length > 0) {
-          lines.push(`🔴 **Saksi Eksplisit (Identitas Terlihat):** ${expW.map((w) => `**${w.witnessDisplayName}**`).join(', ')}`);
-        }
-        if (impW.length > 0) {
-          lines.push(`🟡 **Saksi Implisit (Identitas Aman):** ${impW.map((w) => `${w.witnessDisplayName} [${w.clueTier === 'implicit_count' ? 'pintu' : 'dinding'}]`).join(', ')}`);
-        }
-      }
-
-      if (devilIntel.gimmickOutcome) {
-        lines.push(`✨ **${devilIntel.gimmickOutcome.gimmickName}:** ${devilIntel.gimmickOutcome.summary}`);
-      }
-      if (devilIntel.tkpRevisit) {
-        lines.push(`🧪 **Manipulasi TKP:** ${devilIntel.tkpRevisit.summary}`);
-      }
-    }
-
-    const embed = new EmbedBuilder()
-      .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x5c4b3b)
-      .setTitle(`🗺️ Peta & Catatan — Siklus ${sim.cycle} · Langkah ${sim.step}`)
-      .setDescription(lines.join('\n'))
-      .setImage(`attachment://lockstep-personal.${ext}`);
-
-    await interaction.reply({ embeds: [embed], files, flags: MessageFlags.Ephemeral });
+    controller.registerStepEphemeral(guild.id, interaction.user.id, interaction);
+    await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -908,6 +761,7 @@ export async function handleButtonInteraction(
           default: session.state.votes[voter.id] === p.id
         }))
       ]);
+    controller.registerPanelEphemeral(guild.id, interaction.user.id, interaction);
     await interaction.reply({
       content: '🗳️ Pilihanmu bersifat **anonim** (hanya jumlah suara yang ditampilkan di putusan):',
       components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select)],
@@ -930,15 +784,19 @@ export async function handleSelectMenuInteraction(
   // CRITICAL: Public Dashboard dropdown! Always deferReply ephemeral (NEVER update the shared Dashboard!)
   if (id === CUSTOM_IDS.ROAMING_DEST_SELECT) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const ok = await controller.submitRoamingChoice(guild, interaction.user.id, value);
-    if (!ok) {
+    const res = await controller.submitRoamingChoice(guild, interaction.user.id, value, interaction);
+    if (!res.ok) {
       await interaction.editReply('⚠️ Langkah ini sudah berakhir atau kamu tidak berstatus pemain hidup.');
+      return;
+    }
+    if (res.stepResolved) {
+      // resolveCurrentStep() already replaced this exact ephemeral with the personal map & log!
       return;
     }
     const nodeMap = getNodeMap(controller.map);
     const destLabel = value === 'STAY' ? 'Diam di Tempat' : (nodeMap.get(value)?.name ?? value);
     await interaction.editReply(
-      `✅ Pilihan **Langkah ${session.state.step}** tercatat (rahasia): **${destLabel}**.`
+      `⏳ Pilihan **Langkah ${session.state.step}** terkunci (rahasia): **${destLabel}**. Hasil & peta jejakmu akan muncul otomatis di pesan ini begitu langkah selesai.`
     );
     return;
   }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ChannelType, type Guild, type VoiceState } from 'discord.js';
+import { ChannelType, type Guild, type StringSelectMenuInteraction, type VoiceState } from 'discord.js';
 import { GameController } from '../../src/discord/gameController.js';
 import type { GuildStore } from '../../src/discord/guildStore.js';
 import type { DashboardManager } from '../../src/discord/dashboardManager.js';
@@ -337,6 +337,7 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
         'join',
         'cue:briefing',
         'cue:roaming_start',
+        'cue:footstep',
         'cue:roaming_step',
         'cue:vote_open',
         'cue:vote_verdict'
@@ -355,5 +356,58 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
 
     expect(sfxCalls).toContain('cue:gameover_good');
     expect(sfxCalls).toContain('scheduleLeave');
+  });
+
+  it('auto-pushes personal maps into step ephemerals, deletes stale replies, and toggles Dev Test pacing live', async () => {
+    vi.useFakeTimers();
+    const { controller, guild, sfxCalls } = createHarness(1);
+    await controller.openOrResetLobby(guild);
+    await controller.configureDevTest(
+      guild,
+      { enabled: true, targetTotalPlayers: 6, humanRoleOverride: 'civilian', pacingMode: 'auto' },
+      { id: 'u1', displayName: 'Player1' }
+    );
+    await controller.startMatch(guild);
+    const session = controller.getSession('g1')!;
+
+    // Auto mode schedules timer immediately
+    expect(session.phaseTimer).not.toBeNull();
+    // Live toggle to manual clears timer immediately
+    const toggledManual = await controller.toggleDevTestPacing(guild);
+    expect(toggledManual).toBe('manual');
+    expect(session.phaseTimer).toBeNull();
+    // Live toggle back to auto restarts timer immediately
+    const toggledAuto = await controller.toggleDevTestPacing(guild);
+    expect(toggledAuto).toBe('auto');
+    expect(session.phaseTimer).not.toBeNull();
+
+    await controller.enterRoamingFromBriefingPhase(guild);
+    vi.spyOn(session.renderCache, 'preRenderStep').mockImplementation(async () => {
+      (session.renderCache as unknown as { publicBuffer: Buffer }).publicBuffer = Buffer.from('webp');
+    });
+
+    const firstInteraction = {
+      editReply: vi.fn(async () => undefined),
+      deleteReply: vi.fn(async () => undefined),
+      followUp: vi.fn(async () => undefined)
+    } as unknown as StringSelectMenuInteraction;
+
+    const secondInteraction = {
+      editReply: vi.fn(async () => undefined),
+      deleteReply: vi.fn(async () => undefined),
+      followUp: vi.fn(async () => undefined)
+    } as unknown as StringSelectMenuInteraction;
+
+    // Register an older ephemeral and confirm submitting replaces & deletes it
+    controller.registerStepEphemeral('g1', 'u1', firstInteraction);
+    sfxCalls.length = 0;
+
+    // Auto mode: once the only human submits, bot intents auto-generate & step resolves immediately!
+    const res = await controller.submitRoamingChoice(guild, 'u1', 'f1_lounge', secondInteraction);
+    expect(res).toEqual({ ok: true, stepResolved: true });
+    expect(firstInteraction.deleteReply).toHaveBeenCalledTimes(1);
+    expect(secondInteraction.editReply).toHaveBeenCalledTimes(1);
+    expect(sfxCalls).toContain('cue:footstep');
+    expect(session.state.phase).toBe('ROAMING_PAUSE');
   });
 });

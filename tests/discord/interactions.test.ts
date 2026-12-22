@@ -90,7 +90,7 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     const order: string[] = [];
     vi.spyOn(controller, 'submitRoamingChoice').mockImplementation(async () => {
       order.push('submitRoamingChoice');
-      return true;
+      return { ok: true, stepResolved: false };
     });
 
     const select = {
@@ -401,5 +401,59 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     await handleButtonInteraction(hostBtn, controller);
     expect(hostBtn.deferUpdate).toHaveBeenCalledTimes(1);
     expect(session.state.config.voiceSfxEnabled).toBe(false);
+  });
+
+  it('auto-deletes previous panel ephemeral when opening a new panel and gates DEV_PACING_TOGGLE to Host', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+
+    const firstPanelBtn = {
+      guild,
+      customId: CUSTOM_IDS.GIMMICK_GUIDE,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined),
+      deleteReply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    const secondPanelBtn = {
+      guild,
+      customId: CUSTOM_IDS.CHECK_ROLE,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined),
+      deleteReply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+
+    await handleButtonInteraction(firstPanelBtn, controller);
+    await handleButtonInteraction(secondPanelBtn, controller);
+    expect(firstPanelBtn.deleteReply).toHaveBeenCalledTimes(1);
+
+    const nonHostPacing = {
+      guild,
+      customId: CUSTOM_IDS.DEV_PACING_TOGGLE,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(nonHostPacing, controller);
+    expect(nonHostPacing.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('Host Lobby'),
+        flags: MessageFlags.Ephemeral
+      })
+    );
+
+    await controller.configureDevTest(guild, { enabled: true, pacingMode: 'manual' });
+    const hostPacing = {
+      guild,
+      customId: CUSTOM_IDS.DEV_PACING_TOGGLE,
+      user: { id: 'u1' },
+      memberPermissions: null,
+      deferUpdate: vi.fn(async () => undefined),
+      editReply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(hostPacing, controller);
+    expect(hostPacing.deferUpdate).toHaveBeenCalledTimes(1);
+    expect(controller.getSession('g1')?.devTest.pacingMode).toBe('auto');
   });
 });

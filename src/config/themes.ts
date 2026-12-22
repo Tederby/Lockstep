@@ -95,7 +95,7 @@ export const THEMES: Record<string, ThemeDefinition> = {
       buttons: {
         checkRole: 'Cek Identitas',
         specialAction: 'Aksi Khusus',
-        viewMap: 'Hasil & Peta Pribadi',
+        viewMap: 'Jejak',
         vote: 'Voting Anonim',
         readyToRoam: 'Selesai Rapat',
         voteTransferHost: 'Vote Ganti Host',
@@ -165,7 +165,7 @@ export const THEMES: Record<string, ThemeDefinition> = {
       buttons: {
         checkRole: 'Cek Identitas',
         specialAction: 'Aksi Khusus',
-        viewMap: 'Hasil & Peta Pribadi',
+        viewMap: 'Jejak',
         vote: 'Voting Anonim',
         readyToRoam: 'Selesai Rapat',
         voteTransferHost: 'Vote Ganti Host',

@@ -12,7 +12,11 @@ import {
   buildVoiceOverwrites
 } from './permissions.js';
 import type { GuildStore } from './guildStore.js';
-import type { DevTestRoleOverride, GameController } from './gameController.js';
+import type {
+  DevTestPacingMode,
+  DevTestRoleOverride,
+  GameController
+} from './gameController.js';
 
 export function buildSlashCommands() {
   const setupCmd = new SlashCommandBuilder()
@@ -69,6 +73,16 @@ export function buildSlashCommands() {
               { name: 'Acak', value: 'random' },
               { name: 'Tahanan / Pasien', value: 'civilian' },
               { name: 'Devil', value: 'devil' }
+            )
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('pacing')
+            .setDescription('Alur fase Dev Test (manual atau auto seperti match asli)')
+            .setRequired(false)
+            .addChoices(
+              { name: 'Manual (Next Phase)', value: 'manual' },
+              { name: 'Auto (Timer Aktif)', value: 'auto' }
             )
         )
     );
@@ -220,6 +234,11 @@ export async function handleLockstepControlCommand(
       rawRole === 'random' || rawRole === 'civilian' || rawRole === 'devil'
         ? (rawRole as DevTestRoleOverride)
         : undefined;
+    const rawPacing = interaction.options.getString('pacing');
+    const pacingMode =
+      rawPacing === 'manual' || rawPacing === 'auto'
+        ? (rawPacing as DevTestPacingMode)
+        : undefined;
 
     const displayName =
       interaction.member && 'displayName' in interaction.member && typeof interaction.member.displayName === 'string'
@@ -231,7 +250,8 @@ export async function handleLockstepControlCommand(
       {
         enabled: true,
         ...(targetTotalPlayers !== undefined ? { targetTotalPlayers } : {}),
-        ...(humanRoleOverride !== undefined ? { humanRoleOverride } : {})
+        ...(humanRoleOverride !== undefined ? { humanRoleOverride } : {}),
+        ...(pacingMode !== undefined ? { pacingMode } : {})
       },
       { id: interaction.user.id, displayName }
     );
@@ -239,11 +259,12 @@ export async function handleLockstepControlCommand(
     const updated = controller.getSession(interaction.guild.id);
     const total = updated?.devTest.targetTotalPlayers ?? 6;
     const roleText = updated?.devTest.humanRoleOverride ?? 'random';
+    const pacingText = updated?.devTest.pacingMode === 'auto' ? 'Auto (Timer aktif)' : 'Manual (Next Phase)';
     await interaction.editReply(
       `🧪 **Mode Dev Test aktif** di <#${binding.dashboardChannelId}>!\n` +
         `• Target kursi: **${total} pemain** (kursi kosong diisi Bot AI)\n` +
         `• Override peran manusia: **${roleText}**\n` +
-        `• Timer otomatis dimatikan — gunakan tombol **⏭️ Next Phase** di papan kontrol.`
+        `• Pacing: **${pacingText}** *(bisa diganti live mid-test lewat tombol Pacing di papan kontrol)*`
     );
   }
 }

@@ -13,6 +13,7 @@ Bot memutar sound effect indikator fase langsung di Voice Channel menggunakan `V
 | `briefing` | Game dimulai (`BRIEFING_MEETING`) | Dentang lonceng manor gothic dalam (~1.5–2.5 detik) |
 | `roaming_start` | Masuk fase Roaming siklus baru (Langkah 1, mic mute) | Bunyi kunci/pintu berat atau chime rendah (~1–1.5 detik) |
 | `roaming_step` | Ganti langkah Roaming (L2, L3, dst.) | Chime jam saku / lonceng tipis singkat (~0.5–1 detik) |
+| `footstep` | Langkah Roaming selesai dan masuk jeda (`ROAMING_PAUSE`) | Derap langkah kaki di lorong manor (~1–2 detik) |
 | `corpse_found` | Kembali ke sidang karena mayat ditemukan | Dentang lonceng darurat tegang / disonan (~2 detik) |
 | `day_report` | Kembali ke sidang tanpa penemuan mayat | Lonceng pembuka sidang yang jelas (~1–1.5 detik) |
 | `vote_open` | Voting anonim dibuka (`DISCUSSION_VOTE`) | Ping lonceng ruang sidang halus dua kali (~0.8–1.2 detik) |

@@ -1,9 +1,12 @@
 import {
   ChannelType,
+  MessageFlags,
   PermissionFlagsBits,
+  type ButtonInteraction,
   type Client,
   type Guild,
   type PermissionsBitField,
+  type StringSelectMenuInteraction,
   type VoiceState
 } from 'discord.js';
 import { createDefaultConfig } from '../config/defaults.js';
@@ -52,23 +55,32 @@ import { AvatarCache } from '../renderer/avatarCache.js';
 import { RoundRenderCache } from '../renderer/cache.js';
 import type { DashboardManager } from './dashboardManager.js';
 import type { GuildStore } from './guildStore.js';
+import { buildPersonalMapPayload } from './personalMapPayload.js';
 import type { SfxCue, VoiceSoundManager } from './soundManager.js';
 import type { PrivateThreadManager } from './threadManager.js';
 import type { VoiceManager } from './voiceManager.js';
 
 export type DevTestRoleOverride = 'random' | 'civilian' | 'devil';
+export type DevTestPacingMode = 'manual' | 'auto';
 
 export interface DevTestSettings {
   enabled: boolean;
   targetTotalPlayers: 4 | 6 | 8 | 10;
   humanRoleOverride: DevTestRoleOverride;
+  pacingMode: DevTestPacingMode;
+}
+
+export interface TrackedEphemeral {
+  interaction: ButtonInteraction | StringSelectMenuInteraction;
+  createdAtMs: number;
 }
 
 function createDefaultDevTestSettings(): DevTestSettings {
   return {
     enabled: false,
     targetTotalPlayers: 6,
-    humanRoleOverride: 'random'
+    humanRoleOverride: 'random',
+    pacingMode: 'manual'
   };
 }
 
@@ -87,6 +99,8 @@ export interface GuildSession {
   renderCache: RoundRenderCache;
   avatarCache: AvatarCache;
   drafts: Map<string, PlayerStepDraft>;
+  stepEphemerals: Map<string, TrackedEphemeral>;
+  panelEphemerals: Map<string, TrackedEphemeral>;
   disconnectedPlayerIds: Set<string>;
   devTest: DevTestSettings;
   phaseTimer: NodeJS.Timeout | null;
@@ -160,6 +174,117 @@ export class GameController {
     return session.state.hostId === userId;
   }
 
+  private isManualDevTest(session: GuildSession): boolean {
+    return session.devTest.enabled && session.devTest.pacingMode === 'manual';
+  }
+
+  public registerStepEphemeral(
+    guildId: string,
+    playerId: string,
+    interaction: ButtonInteraction | StringSelectMenuInteraction
+  ): void {
+    const session = this.sessions.get(guildId);
+    if (!session) return;
+    const prev = session.stepEphemerals.get(playerId);
+    if (prev && prev.interaction !== interaction && typeof prev.interaction.deleteReply === 'function') {
+      void prev.interaction.deleteReply().catch(() => undefined);
+    }
+    session.stepEphemerals.set(playerId, { interaction, createdAtMs: Date.now() });
+  }
+
+  public registerPanelEphemeral(
+    guildId: string,
+    playerId: string,
+    interaction: ButtonInteraction | StringSelectMenuInteraction
+  ): void {
+    const session = this.sessions.get(guildId);
+    if (!session) return;
+    const prev = session.panelEphemerals.get(playerId);
+    if (prev && prev.interaction !== interaction && typeof prev.interaction.deleteReply === 'function') {
+      void prev.interaction.deleteReply().catch(() => undefined);
+    }
+    session.panelEphemerals.set(playerId, { interaction, createdAtMs: Date.now() });
+  }
+
+  private clearAllEphemerals(session: GuildSession): void {
+    for (const tracked of session.stepEphemerals.values()) {
+      if (typeof tracked.interaction.deleteReply === 'function') {
+        void tracked.interaction.deleteReply().catch(() => undefined);
+      }
+    }
+    for (const tracked of session.panelEphemerals.values()) {
+      if (typeof tracked.interaction.deleteReply === 'function') {
+        void tracked.interaction.deleteReply().catch(() => undefined);
+      }
+    }
+    session.stepEphemerals.clear();
+    session.panelEphemerals.clear();
+  }
+
+  private async pushStepEphemerals(session: GuildSession): Promise<void> {
+    const now = Date.now();
+    const maxAgeMs = 14 * 60_000;
+    const entries = [...session.stepEphemerals.entries()];
+    await Promise.allSettled(
+      entries.map(async ([playerId, tracked]) => {
+        if (now - tracked.createdAtMs > maxAgeMs) {
+          session.stepEphemerals.delete(playerId);
+          return;
+        }
+        const payload = buildPersonalMapPayload(this.map, session, playerId);
+        if (!payload) return;
+        try {
+          await tracked.interaction.editReply({
+            content: payload.content ?? null,
+            embeds: payload.embeds ?? [],
+            files: payload.files,
+            attachments: [],
+            components: []
+          });
+        } catch {
+          if (typeof tracked.interaction.followUp === 'function') {
+            await tracked.interaction
+              .followUp({ ...payload, flags: MessageFlags.Ephemeral })
+              .catch(() => undefined);
+          }
+        }
+      })
+    );
+  }
+
+  private schedulePhaseTimer(guild: Guild, session: GuildSession): void {
+    this.clearTimer(session);
+    if (this.isManualDevTest(session)) return;
+    const phase = session.state.phase;
+    let ms = 0;
+    let callback: (() => void) | null = null;
+
+    if (phase === 'BRIEFING_MEETING') {
+      ms = session.state.config.briefingDurationSeconds * 1000;
+      callback = () => void this.enterRoamingFromBriefingPhase(guild);
+    } else if (phase === 'ROAMING_STEP') {
+      ms = session.state.config.roamingStepDurationSeconds * 1000;
+      callback = () => void this.resolveCurrentStep(guild);
+    } else if (phase === 'ROAMING_PAUSE') {
+      ms = session.state.config.roamingStepPauseSeconds * 1000;
+      callback = () => void this.advanceFromPause(guild);
+    } else if (phase === 'DAY_REPORT') {
+      ms = session.state.config.dayReportDurationSeconds * 1000;
+      callback = () => void this.transitionToDiscussionVote(guild);
+    } else if (phase === 'DISCUSSION_VOTE') {
+      ms = session.state.config.discussionVoteDurationSeconds * 1000;
+      callback = () => void this.resolveVoteAndPause(guild);
+    } else if (phase === 'VOTE_RESULT') {
+      ms = session.state.config.voteResultDurationSeconds * 1000;
+      callback = () => void this.startNextRoamingCycle(guild);
+    }
+
+    if (callback && ms > 0) {
+      session.phaseEndsAtUnix = Math.floor((Date.now() + ms) / 1000);
+      session.phaseTimer = setTimeout(callback, ms);
+    }
+  }
+
   private clearTimer(session: GuildSession): void {
     if (session.phaseTimer) {
       clearTimeout(session.phaseTimer);
@@ -178,6 +303,8 @@ export class GameController {
         renderCache: new RoundRenderCache(),
         avatarCache: new AvatarCache(),
         drafts: new Map(),
+        stepEphemerals: new Map(),
+        panelEphemerals: new Map(),
         disconnectedPlayerIds: new Set(),
         devTest: createDefaultDevTestSettings(),
         phaseTimer: null,
@@ -237,6 +364,7 @@ export class GameController {
     const existing = this.sessions.get(guild.id);
     if (existing) {
       this.clearTimer(existing);
+      this.clearAllEphemerals(existing);
       existing.renderCache.clear();
       existing.avatarCache.clear();
       existing.drafts.clear();
@@ -258,6 +386,8 @@ export class GameController {
       renderCache: new RoundRenderCache(),
       avatarCache: new AvatarCache(),
       drafts: new Map(),
+      stepEphemerals: new Map(),
+      panelEphemerals: new Map(),
       disconnectedPlayerIds: new Set(),
       devTest: prevDevTest,
       phaseTimer: null,
@@ -538,12 +668,8 @@ export class GameController {
     this.connectAndPlaySfx(guild, binding.voiceChannelId, session, 'briefing');
 
     this.clearTimer(session);
-    if (!session.devTest.enabled) {
-      const ms = session.state.config.briefingDurationSeconds * 1000;
-      session.phaseEndsAtUnix = Math.floor((Date.now() + ms) / 1000);
-      session.phaseTimer = setTimeout(() => {
-        void this.enterRoamingFromBriefingPhase(guild);
-      }, ms);
+    if (!this.isManualDevTest(session)) {
+      this.schedulePhaseTimer(guild, session);
     }
 
     await this.refreshDashboard(guild);
@@ -555,7 +681,7 @@ export class GameController {
     if (!session || session.transitioning || session.state.phase !== 'BRIEFING_MEETING') return;
 
     session.state = toggleReadyToRoam(session.state, playerId);
-    if (!session.devTest.enabled && haveAllAliveReadyToRoam(session.state)) {
+    if (!this.isManualDevTest(session) && haveAllAliveReadyToRoam(session.state)) {
       await this.enterRoamingFromBriefingPhase(guild);
       return;
     }
@@ -630,11 +756,18 @@ export class GameController {
     return draft;
   }
 
-  public async submitRoamingChoice(guild: Guild, playerId: string, destinationRoomId: string): Promise<boolean> {
+  public async submitRoamingChoice(
+    guild: Guild,
+    playerId: string,
+    destinationRoomId: string,
+    interaction?: ButtonInteraction | StringSelectMenuInteraction
+  ): Promise<{ ok: boolean; stepResolved: boolean }> {
     const session = this.sessions.get(guild.id);
-    if (!session || session.transitioning || session.state.phase !== 'ROAMING_STEP') return false;
+    if (!session || session.transitioning || session.state.phase !== 'ROAMING_STEP') {
+      return { ok: false, stepResolved: false };
+    }
     const draft = this.getOrCreateDraft(guild.id, playerId);
-    if (!draft) return false;
+    if (!draft) return { ok: false, stepResolved: false };
 
     draft.destinationRoomId = destinationRoomId;
     const intent: StepIntent = {
@@ -647,22 +780,36 @@ export class GameController {
       gimmickTargetRoomId: draft.gimmickTargetRoomId
     };
     session.state = submitStepIntent(session.state, intent, this.map);
-    await this.refreshDashboard(guild);
-
-    if (!session.devTest.enabled && haveAllAliveSubmittedStepIntents(session.state)) {
-      await this.resolveCurrentStep(guild);
+    if (interaction) {
+      this.registerStepEphemeral(guild.id, playerId, interaction);
     }
-    return true;
+
+    if (session.devTest.enabled && session.devTest.pacingMode === 'auto') {
+      const aliveHumans = getAlivePlayers(session.state).filter((p) => !p.isBotAi);
+      const allHumansSubmitted =
+        aliveHumans.length > 0 &&
+        aliveHumans.every((p) => session.state.stepIntents[p.id] !== undefined);
+      if (allHumansSubmitted) {
+        const rng = createSeededRng(session.state.seedState);
+        const botIntents = generateBotStepIntents(session.state, this.map, rng);
+        session.state = { ...session.state, seedState: rng.getState() };
+        for (const botIntent of Object.values(botIntents)) {
+          session.state = submitStepIntent(session.state, botIntent, this.map);
+        }
+      }
+    }
+
+    if (!this.isManualDevTest(session) && haveAllAliveSubmittedStepIntents(session.state)) {
+      await this.resolveCurrentStep(guild);
+      return { ok: true, stepResolved: true };
+    }
+
+    await this.refreshDashboard(guild);
+    return { ok: true, stepResolved: false };
   }
 
   private scheduleRoamingStepTimer(guild: Guild, session: GuildSession): void {
-    this.clearTimer(session);
-    if (session.devTest.enabled) return;
-    const ms = session.state.config.roamingStepDurationSeconds * 1000;
-    session.phaseEndsAtUnix = Math.floor((Date.now() + ms) / 1000);
-    session.phaseTimer = setTimeout(() => {
-      void this.resolveCurrentStep(guild);
-    }, ms);
+    this.schedulePhaseTimer(guild, session);
   }
 
   public async resolveCurrentStep(guild: Guild): Promise<void> {
@@ -694,6 +841,15 @@ export class GameController {
         );
       }
 
+      if (session.devTest.enabled) {
+        const rng = createSeededRng(session.state.seedState);
+        const botIntents = generateBotStepIntents(session.state, this.map, rng);
+        session.state = { ...session.state, seedState: rng.getState() };
+        for (const botIntent of Object.values(botIntents)) {
+          session.state = submitStepIntent(session.state, botIntent, this.map);
+        }
+      }
+
       const { state: nextState, stepResult } = resolveCurrentRoamingStep(session.state, this.map, {
         unknownSilhouetteLabel: theme.ui.unknownSilhouette
       });
@@ -721,17 +877,13 @@ export class GameController {
         return;
       }
 
-      if (!session.devTest.enabled) {
-        const pauseMs = session.state.config.roamingStepPauseSeconds * 1000;
-        session.phaseEndsAtUnix = Math.floor((Date.now() + pauseMs) / 1000);
-        await this.refreshDashboard(guild);
+      this.playPhaseSfx(guild.id, session, 'footstep');
+      await this.pushStepEphemerals(session);
 
-        session.phaseTimer = setTimeout(() => {
-          void this.advanceFromPause(guild);
-        }, pauseMs);
-      } else {
-        await this.refreshDashboard(guild);
+      if (!this.isManualDevTest(session)) {
+        this.schedulePhaseTimer(guild, session);
       }
+      await this.refreshDashboard(guild);
     } finally {
       session.transitioning = false;
     }
@@ -786,17 +938,10 @@ export class GameController {
         (cycleReport?.corpseDiscoveries.length ?? 0) > 0 ? 'corpse_found' : 'day_report'
       );
 
-      if (!session.devTest.enabled) {
-        const reportMs = session.state.config.dayReportDurationSeconds * 1000;
-        session.phaseEndsAtUnix = Math.floor((Date.now() + reportMs) / 1000);
-        await this.refreshDashboard(guild);
-
-        session.phaseTimer = setTimeout(() => {
-          void this.transitionToDiscussionVote(guild);
-        }, reportMs);
-      } else {
-        await this.refreshDashboard(guild);
+      if (!this.isManualDevTest(session)) {
+        this.schedulePhaseTimer(guild, session);
       }
+      await this.refreshDashboard(guild);
     } finally {
       session.transitioning = false;
     }
@@ -810,17 +955,10 @@ export class GameController {
     session.state = enterDiscussionVote(session.state);
     this.playPhaseSfx(guild.id, session, 'vote_open');
 
-    if (!session.devTest.enabled) {
-      const voteMs = session.state.config.discussionVoteDurationSeconds * 1000;
-      session.phaseEndsAtUnix = Math.floor((Date.now() + voteMs) / 1000);
-      await this.refreshDashboard(guild);
-
-      session.phaseTimer = setTimeout(() => {
-        void this.resolveVoteAndPause(guild);
-      }, voteMs);
-    } else {
-      await this.refreshDashboard(guild);
+    if (!this.isManualDevTest(session)) {
+      this.schedulePhaseTimer(guild, session);
     }
+    await this.refreshDashboard(guild);
   }
 
   public async registerDayVote(
@@ -835,11 +973,32 @@ export class GameController {
     try {
       const { state: nextState, majorityReached } = castVote(session.state, voterId, targetIdOrSkip);
       session.state = nextState;
-      await this.refreshDashboard(guild);
-      if (!session.devTest.enabled && majorityReached) {
-        await this.resolveVoteAndPause(guild);
+
+      let effectiveMajority = majorityReached;
+      if (session.devTest.enabled && session.devTest.pacingMode === 'auto') {
+        const aliveHumans = getAlivePlayers(session.state).filter((p) => !p.isBotAi);
+        const allHumansVoted =
+          aliveHumans.length > 0 &&
+          aliveHumans.every((p) => session.state.votes[p.id] !== undefined);
+        if (allHumansVoted) {
+          const rng = createSeededRng(session.state.seedState);
+          const botVotes = generateBotVotes(session.state, rng);
+          session.state = { ...session.state, seedState: rng.getState() };
+          for (const [bId, choice] of Object.entries(botVotes)) {
+            const res = castVote(session.state, bId, choice);
+            session.state = res.state;
+            if (res.majorityReached) effectiveMajority = true;
+          }
+        }
       }
-      return { ok: true, majorityReached };
+
+      if (!this.isManualDevTest(session) && effectiveMajority) {
+        await this.resolveVoteAndPause(guild);
+        return { ok: true, majorityReached: true };
+      }
+
+      await this.refreshDashboard(guild);
+      return { ok: true, majorityReached: effectiveMajority };
     } catch {
       return { ok: false, majorityReached: false };
     }
@@ -853,6 +1012,15 @@ export class GameController {
     session.transitioning = true;
     this.clearTimer(session);
     try {
+      if (session.devTest.enabled) {
+        const rng = createSeededRng(session.state.seedState);
+        const botVotes = generateBotVotes(session.state, rng);
+        session.state = { ...session.state, seedState: rng.getState() };
+        for (const [bId, choice] of Object.entries(botVotes)) {
+          session.state = castVote(session.state, bId, choice).state;
+        }
+      }
+
       const theme = getTheme(session.state.config.themeId);
       const { state: nextState, resolution } = resolveDayVote(session.state);
       session.state = nextState;
@@ -879,20 +1047,29 @@ export class GameController {
       });
       this.playPhaseSfx(guild.id, session, 'vote_verdict');
 
-      if (!session.devTest.enabled) {
-        const verdictMs = session.state.config.voteResultDurationSeconds * 1000;
-        session.phaseEndsAtUnix = Math.floor((Date.now() + verdictMs) / 1000);
-        await this.refreshDashboard(guild);
-
-        session.phaseTimer = setTimeout(() => {
-          void this.startNextRoamingCycle(guild);
-        }, verdictMs);
-      } else {
-        await this.refreshDashboard(guild);
+      if (!this.isManualDevTest(session)) {
+        this.schedulePhaseTimer(guild, session);
       }
+      await this.refreshDashboard(guild);
     } finally {
       session.transitioning = false;
     }
+  }
+
+  public async toggleDevTestPacing(guild: Guild): Promise<DevTestPacingMode | null> {
+    const session = this.sessions.get(guild.id);
+    if (!session || !session.devTest.enabled) return null;
+    const nextMode: DevTestPacingMode =
+      session.devTest.pacingMode === 'manual' ? 'auto' : 'manual';
+    session.devTest.pacingMode = nextMode;
+
+    if (nextMode === 'manual') {
+      this.clearTimer(session);
+    } else {
+      this.schedulePhaseTimer(guild, session);
+    }
+    await this.refreshDashboard(guild);
+    return nextMode;
   }
 
   public async advanceDevTestPhase(guild: Guild): Promise<{ ok: boolean; error?: string }> {
@@ -989,6 +1166,7 @@ export class GameController {
     voiceChannelId: string
   ): Promise<void> {
     this.clearTimer(session);
+    this.clearAllEphemerals(session);
     const theme = getTheme(session.state.config.themeId);
     if (session.state.result) {
       const winInfo = theme.factions[session.state.result.winnerFaction];
