@@ -15,6 +15,7 @@ export interface RoomGimmickDef {
   id: RoomGimmickId;
   name: string;
   shortDesc: string;
+  dropdownHint: string;
   needsPlayerTarget?: boolean;
   needsRoomTarget?: boolean;
   monitoredFloor?: FloorId;
@@ -31,31 +32,36 @@ export const ROOM_GIMMICKS: Record<string, RoomGimmickDef> = {
     id: 'vote_box',
     name: 'Kotak Suara Sidang',
     shortDesc: 'Cek siapa yang di-vote oleh 1 pemain pada rapat terakhir (pilih target via Aksi Khusus).',
+    dropdownHint: '✨ Kotak Suara: cek vote 1 pemain rapat lalu',
     needsPlayerTarget: true
   },
   f2_library: {
     roomId: 'f2_library',
     id: 'traffic_archive',
     name: 'Arsip Sensor Manor',
-    shortDesc: 'Menampilkan 1 ruangan dengan lalu-lintas perlintasan tertinggi pada langkah sebelumnya.'
+    shortDesc: 'Menampilkan 1 ruangan dengan lalu-lintas perlintasan tertinggi pada langkah sebelumnya.',
+    dropdownHint: '✨ Arsip Sensor: cek ruang paling ramai langkah lalu'
   },
   f1_infirmary: {
     roomId: 'f1_infirmary',
     id: 'clinic_ward',
     name: 'Ruang Medis & Forensik',
-    shortDesc: 'Memberi perlindungan 1 langkah dari eliminasi Devil selama berakhir di Klinik + cek forensik mayat.'
+    shortDesc: 'Memberi perlindungan 1 langkah dari eliminasi Devil selama berakhir di Klinik + cek forensik mayat.',
+    dropdownHint: '🛡️ Kebal kill langkah ini + cek forensik mayat'
   },
   b1f_incinerator: {
     roomId: 'b1f_incinerator',
     id: 'incinerator_furnace',
     name: 'Tungku Insinerator',
-    shortDesc: 'Devil dapat mendinginkan suhu mayat siklus ini; Manusia dapat mengecek apakah tungku baru dipakai.'
+    shortDesc: 'Devil dapat mendinginkan suhu mayat siklus ini; Manusia dapat mengecek apakah tungku baru dipakai.',
+    dropdownHint: '🔥 Cek abu (Good) / dinginkan mayat (Devil)'
   },
   f2_atelier: {
     roomId: 'f2_atelier',
     id: 'sensor_b1f',
     name: 'Pemantau Lantai B1F',
     shortDesc: 'Menampilkan jumlah total pemain hidup (tanpa nama) di lantai B1F pada akhir langkah.',
+    dropdownHint: '📡 Sensor B1F: cek jumlah orang hidup di B1F',
     monitoredFloor: 'B1F'
   },
   f2_recreation: {
@@ -63,6 +69,7 @@ export const ROOM_GIMMICKS: Record<string, RoomGimmickDef> = {
     id: 'sensor_1f',
     name: 'Pemantau Lantai 1F',
     shortDesc: 'Menampilkan jumlah total pemain hidup (tanpa nama) di lantai 1F pada akhir langkah.',
+    dropdownHint: '📡 Sensor 1F: cek jumlah orang hidup di 1F',
     monitoredFloor: '1F'
   },
   ext_warehouse: {
@@ -70,6 +77,7 @@ export const ROOM_GIMMICKS: Record<string, RoomGimmickDef> = {
     id: 'sector_breaker_west',
     name: 'Saklar Sektor Barat',
     shortDesc: 'Manusia memulihkan 1 sektor Blackout; Devil memicu Blackout di 1 ruangan untuk langkah berikutnya.',
+    dropdownHint: '⚡ Saklar Barat: pulihkan (Good) / Blackout (Devil)',
     needsRoomTarget: true
   },
   ext_sunroom: {
@@ -77,6 +85,7 @@ export const ROOM_GIMMICKS: Record<string, RoomGimmickDef> = {
     id: 'sector_breaker_north',
     name: 'Saklar Sektor Utara',
     shortDesc: 'Manusia memulihkan 1 sektor Blackout; Devil memicu Blackout di 1 ruangan untuk langkah berikutnya.',
+    dropdownHint: '⚡ Saklar Utara: pulihkan (Good) / Blackout (Devil)',
     needsRoomTarget: true
   }
 };

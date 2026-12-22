@@ -29,7 +29,7 @@ async function runVisualHarness(): Promise<void> {
     good2: makePlayer('good2', 'Bima', 'civilian', 'f1_courtyard'),
     good3: makePlayer('good3', 'Nadia', 'civilian', 'f1_courtyard'),
     victim: makePlayer('victim', 'Citra', 'civilian', 'f2_library'),
-    devil1: makePlayer('devil1', 'Eka', 'devil', 'b1f_cell_block'),
+    devil1: makePlayer('devil1', 'Eka', 'devil', 'f2_library'),
     devil2: makePlayer('devil2', 'Fajar', 'devil', 'ext_fire_room')
   };
 
@@ -57,8 +57,8 @@ async function runVisualHarness(): Promise<void> {
     good2: { playerId: 'good2', destinationRoomId: 'STAY' },
     good3: { playerId: 'good3', destinationRoomId: 'STAY' },
     victim: { playerId: 'victim', destinationRoomId: 'STAY' },
-    devil1: { playerId: 'devil1', destinationRoomId: 'f2_library', devilMode: 'ambush' },
-    devil2: { playerId: 'devil2', destinationRoomId: 'ext_earth_room' }
+    devil1: { playerId: 'devil1', destinationRoomId: 'b1f_cell_block', killTargetId: 'victim' },
+    devil2: { playerId: 'devil2', destinationRoomId: 'ext_earth_room', stalkTargetId: 'good1' }
   };
 
   const sim = simulateRoamingStep({
@@ -76,7 +76,7 @@ async function runVisualHarness(): Promise<void> {
     devilStepHistory: [],
     lastVoteByVoter: {},
     previousStepTraffic: {},
-    previousStepSoloRooms: ['f2_library'],
+    previousStepSoloRooms: ['f1_courtyard'],
     activeBlackoutNodeIds: ['b1f_incinerator'],
     rng: createSeededRng(2026)
   });

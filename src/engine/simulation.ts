@@ -6,8 +6,11 @@ import type {
   DevilHistoryEntry,
   DirectionalClue,
   Encounter,
+  KilledVictimNotice,
   MapDefinition,
   MissingPlayerNotice,
+  MurderScreamNotice,
+  MurderWitnessNotice,
   PlayerState,
   PlayerTickPath,
   StepIntent,
@@ -46,17 +49,15 @@ export interface SimulateRoamingStepInput {
 }
 
 /**
- * Pure deterministic Multi-Step Roaming Simulator (Lockstep v2).
- * Implements:
- * - FNaF-style step teleport movement with shortest BFS trail
- * - Multi-Devil shared 1 kill/cycle quota: `ambush` (exact 1 Good witness rule; Devil mates never block!)
- *   & `stalk` (closest-BFS rotating consensus executor)
- * - 3-tier clues:
- *   - Implicit Lv1 (`wall_audio`, indoor-only): presence only (`?`)
- *   - Implicit Lv2 (`door_sight`): occupancy count only (`×N`)
- *   - Explicit (`same_node`, `edge_swap`, `final_room`): PFP + Name (degraded to Lv1 under Blackout)
- * - Persistent corpses & discovery trigger (temperature warm/cold; Devil `ignoreCorpse` toggle)
- * - Automatic Room Gimmicks, Enabler Tasks, and Post-Meeting TKP Revisits
+ * Pure deterministic Multi-Step Roaming Simulator (Lockstep v2 — Tick-0 Kill & 1-Step Stalk):
+ * - Tick-0 same-room kill (runs BEFORE BFS movement in both roaming and forced-return steps):
+ *   - Victim fails to move (corpse stays in starting room).
+ *   - Other alive Good players starting in the same room become explicit murder witnesses & trigger auto-alarm.
+ *   - Alive Good players starting in adjacent rooms (indoor wall / doorway sight) hear an implicit scream.
+ *   - Killer escapes along their BFS route in the same step (naturally creating forensic escape direction).
+ * - Pure-movement 1-step Stalk (active from Step 1, resets every step): Devil follows target's BFS destination
+ *   without auto-kill; blocked by High-Risk Task completion on previous step.
+ * - 3-tier clues: implicit_presence (`?` indoor-only), implicit_count (`×N` door-sight), explicit (PFP + Name).
  */
 export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimulationResult {
   const {
@@ -91,7 +92,7 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
     return p !== undefined && p.alive && !p.spectator;
   });
 
-  // 1. Resolve raw step intents (default = STAY at current room)
+  // 1. Resolve raw step intents (default = STAY at current room, or hub on Forced Return)
   const resolvedIntents: Record<string, StepIntent> = {};
   for (const playerId of aliveOrder) {
     const player = players[playerId]!;
@@ -105,89 +106,234 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
     resolvedIntents[playerId] = {
       playerId,
       destinationRoomId: dest,
-      devilMode: isForcedReturn ? 'none' : (raw?.devilMode ?? 'none'),
-      devilTargetId: raw?.devilTargetId,
+      killTargetId: player.faction === 'EVIL' ? raw?.killTargetId : undefined,
+      stalkTargetId: !isForcedReturn && player.faction === 'EVIL' ? raw?.stalkTargetId : undefined,
       ignoreCorpse: Boolean(raw?.ignoreCorpse),
       gimmickTargetPlayerId: raw?.gimmickTargetPlayerId,
       gimmickTargetRoomId: raw?.gimmickTargetRoomId
     };
   }
 
-  // 2. Determine Multi-Devil `stalk` consensus (if 2+ Devils stalk the same target, closest BFS executes)
+  // 2. Tick-0 Kill Resolution (runs BEFORE movement in BOTH roaming and forced-return steps)
+  const workingCorpses: CorpseState[] = input.corpses.map((c) => ({
+    ...c,
+    investigatedByIds: [...c.investigatedByIds]
+  }));
+  const kills: StepKill[] = [];
   const abortedKills: AbortedKill[] = [];
-  const executingStalkByDevil = new Map<string, string>(); // devilId -> targetId
-  const armedAmbushDevils: string[] = [];
+  const killedPlayerIds = new Set<string>();
+  const killerWhoKilledThisStep = new Map<string, string>(); // killerId -> corpseId
+  const killedNotices: Record<string, KilledVictimNotice> = {};
+  const murderWitnessesByPlayer: Record<string, MurderWitnessNotice[]> = {};
+  const murderScreamsByPlayer: Record<string, MurderScreamNotice[]> = {};
+  const corpseDiscoveries: CorpseDiscoveryEvent[] = [];
 
-  if (!isForcedReturn && !cycleKillUsed) {
-    const stalkGroups = new Map<string, string[]>(); // targetId -> devilIds[]
+  const killCandidates: Array<{ killerId: string; targetId: string; roomId: string }> = [];
+  for (const dId of aliveOrder) {
+    const devil = players[dId]!;
+    if (devil.faction !== 'EVIL') continue;
+    const targetId = resolvedIntents[dId]?.killTargetId;
+    if (!targetId) continue;
 
+    const devilRoom = devil.currentRoom;
+    if (cycleKillUsed) {
+      abortedKills.push({ killerId: dId, mode: 'kill', roomId: devilRoom, reason: 'quota_used' });
+      continue;
+    }
+    const target = players[targetId];
+    if (!target || !target.alive || target.spectator || target.faction !== 'GOOD') {
+      abortedKills.push({ killerId: dId, mode: 'kill', roomId: devilRoom, reason: 'invalid_target' });
+      continue;
+    }
+    if (target.currentRoom !== devilRoom) {
+      abortedKills.push({ killerId: dId, mode: 'kill', roomId: devilRoom, reason: 'not_in_same_room' });
+      continue;
+    }
+    if (!isForcedReturn && step === 1 && devilRoom === map.hubNodeId) {
+      abortedKills.push({ killerId: dId, mode: 'kill', roomId: devilRoom, reason: 'hub_step1_protected' });
+      continue;
+    }
+    if (devilRoom === 'f1_infirmary') {
+      abortedKills.push({ killerId: dId, mode: 'kill', roomId: devilRoom, reason: 'clinic_protected' });
+      continue;
+    }
+    killCandidates.push({ killerId: dId, targetId, roomId: devilRoom });
+  }
+
+  if (killCandidates.length > 0) {
+    const chosen = killCandidates[Math.max(0, cycle + step - 2) % killCandidates.length]!;
+    const killer = players[chosen.killerId]!;
+    const victim = players[chosen.targetId]!;
+    const killRoomNode = nodeMap.get(chosen.roomId)!;
+    const corpseId = `corpse_${cycle}_${step}_${victim.id}`;
+    const killMode: StepKill['mode'] = isForcedReturn ? 'pre_return' : 'same_room';
+
+    const corpse: CorpseState = {
+      id: corpseId,
+      victimId: victim.id,
+      victimName: victim.displayName,
+      killerId: killer.id,
+      roomId: chosen.roomId,
+      floor: killRoomNode.floor,
+      killedCycle: cycle,
+      killedStep: step,
+      discovered: false,
+      incineratedTamper: false,
+      tkpRevisitActive: false,
+      forensicWipedByDevil: false,
+      investigatedByIds: []
+    };
+
+    killedPlayerIds.add(victim.id);
+    killerWhoKilledThisStep.set(killer.id, corpseId);
+    killedNotices[victim.id] = {
+      victimId: victim.id,
+      roomId: chosen.roomId,
+      cycle,
+      step
+    };
+
+    // Explicit Murder Witnesses (other alive Good starting in exact same room) -> AUTO-ALARM!
+    const explicitWitnesses = aliveOrder
+      .map((id) => players[id]!)
+      .filter(
+        (p) =>
+          p.id !== victim.id &&
+          p.faction === 'GOOD' &&
+          p.alive &&
+          p.currentRoom === chosen.roomId
+      );
+
+    for (const w of explicitWitnesses) {
+      const list = murderWitnessesByPlayer[w.id] ?? [];
+      list.push({
+        killerId: killer.id,
+        killerName: killer.displayName,
+        victimId: victim.id,
+        victimName: victim.displayName,
+        roomId: chosen.roomId
+      });
+      murderWitnessesByPlayer[w.id] = list;
+    }
+
+    if (explicitWitnesses.length > 0) {
+      const finder = explicitWitnesses[0]!;
+      corpse.discovered = true;
+      corpse.discoveredById = finder.id;
+      corpse.discoveredByName = finder.displayName;
+      corpse.discoveredCycle = cycle;
+      corpse.discoveredStep = step;
+      corpse.bodyTemperature = 'warm';
+      corpseDiscoveries.push({
+        corpseId: corpse.id,
+        victimId: victim.id,
+        victimName: victim.displayName,
+        roomId: chosen.roomId,
+        floor: killRoomNode.floor,
+        finderId: finder.id,
+        finderName: finder.displayName,
+        temperature: 'warm',
+        cycle,
+        step
+      });
+    }
+
+    // Implicit Murder Screams (alive Good starting in adjacent wall/door rooms — no auto-alarm)
     for (const pid of aliveOrder) {
+      if (pid === victim.id) continue;
       const p = players[pid]!;
-      if (p.faction !== 'EVIL') continue;
-      const intent = resolvedIntents[pid]!;
-      if (intent.devilMode === 'ambush') {
-        armedAmbushDevils.push(pid);
-      } else if (intent.devilMode === 'stalk' && intent.devilTargetId) {
-        if (step <= 1) {
-          abortedKills.push({
-            killerId: pid,
-            mode: 'stalk',
-            roomId: intent.destinationRoomId,
-            reason: 'stalk_step1_cooldown'
-          });
-          intent.devilMode = 'none';
-          continue;
-        }
-        if (devilStalkBlockedNextStep) {
-          abortedKills.push({
-            killerId: pid,
-            mode: 'stalk',
-            roomId: intent.destinationRoomId,
-            reason: 'stalk_blocked'
-          });
-          intent.devilMode = 'none';
-          continue;
-        }
-        const target = players[intent.devilTargetId];
-        if (!target || !target.alive || target.spectator || target.faction === 'EVIL') {
-          intent.devilMode = 'none';
-          continue;
-        }
-        const arr = stalkGroups.get(target.id) ?? [];
-        arr.push(pid);
-        stalkGroups.set(target.id, arr);
+      if (p.faction !== 'GOOD' || p.currentRoom === chosen.roomId) continue;
+      const startNode = nodeMap.get(p.currentRoom);
+      if (!startNode) continue;
+
+      const doorAdj =
+        (startNode.doorSightRoomIds?.includes(chosen.roomId) ?? false) ||
+        (killRoomNode.doorSightRoomIds?.includes(startNode.id) ?? false);
+      const wallAdj =
+        !startNode.isOutdoor &&
+        !killRoomNode.isOutdoor &&
+        ((startNode.wallAdjacentRoomIds?.includes(chosen.roomId) ?? false) ||
+          (killRoomNode.wallAdjacentRoomIds?.includes(startNode.id) ?? false));
+
+      if (doorAdj || wallAdj) {
+        const list = murderScreamsByPlayer[pid] ?? [];
+        list.push({ roomId: chosen.roomId });
+        murderScreamsByPlayer[pid] = list;
       }
     }
 
-    for (const [targetId, devilIds] of stalkGroups.entries()) {
-      const targetDest = resolvedIntents[targetId]?.destinationRoomId ?? players[targetId]!.currentRoom;
-      let minDist = Number.POSITIVE_INFINITY;
-      let closest: string[] = [];
-      for (const dId of devilIds) {
-        const dist = findShortestPath(map, players[dId]!.currentRoom, targetDest, adjacency).length - 1;
-        if (dist < minDist) {
-          minDist = dist;
-          closest = [dId];
-        } else if (dist === minDist) {
-          closest.push(dId);
-        }
+    workingCorpses.push(corpse);
+    kills.push({
+      corpseId,
+      victimId: victim.id,
+      victimName: victim.displayName,
+      killerId: killer.id,
+      mode: killMode,
+      roomId: chosen.roomId,
+      cycle,
+      step
+    });
+
+    for (const other of killCandidates) {
+      if (other.killerId !== chosen.killerId) {
+        abortedKills.push({
+          killerId: other.killerId,
+          mode: 'kill',
+          roomId: other.roomId,
+          reason: 'quota_used'
+        });
       }
-      const rotIdx = Math.max(0, cycle + step - 2) % closest.length;
-      const chosenDevil = closest[rotIdx]!;
-      executingStalkByDevil.set(chosenDevil, targetId);
-      // Override executing stalk devil's destination to target's destination room!
-      resolvedIntents[chosenDevil]!.destinationRoomId = targetDest;
     }
   }
 
-  // 3. Build BFS shortest trails with 3-wave departure stagger at the shared courtroom hub on Step 1
+  const survivingAliveOrder = aliveOrder.filter((id) => !killedPlayerIds.has(id));
+
+  // 3. Pure-Movement 1-Step Stalk Resolution (active from Step 1; resets every step; no auto-kill)
+  if (!isForcedReturn) {
+    const baseDestSnapshot = new Map<string, string>();
+    for (const pid of survivingAliveOrder) {
+      baseDestSnapshot.set(pid, resolvedIntents[pid]!.destinationRoomId);
+    }
+    for (const pid of survivingAliveOrder) {
+      const p = players[pid]!;
+      if (p.faction !== 'EVIL') continue;
+      const stalkTargetId = resolvedIntents[pid]?.stalkTargetId;
+      if (!stalkTargetId) continue;
+
+      if (devilStalkBlockedNextStep) {
+        abortedKills.push({
+          killerId: pid,
+          mode: 'stalk',
+          roomId: resolvedIntents[pid]!.destinationRoomId,
+          reason: 'stalk_blocked'
+        });
+        resolvedIntents[pid]!.stalkTargetId = undefined;
+        continue;
+      }
+      const target = players[stalkTargetId];
+      if (!target || !target.alive || target.spectator || killedPlayerIds.has(stalkTargetId)) {
+        abortedKills.push({
+          killerId: pid,
+          mode: 'stalk',
+          roomId: resolvedIntents[pid]!.destinationRoomId,
+          reason: 'invalid_target'
+        });
+        resolvedIntents[pid]!.stalkTargetId = undefined;
+        continue;
+      }
+      const targetDest = baseDestSnapshot.get(stalkTargetId) ?? target.currentRoom;
+      resolvedIntents[pid]!.destinationRoomId = targetDest;
+    }
+  }
+
+  // 4. Build BFS shortest trails with 3-wave departure stagger at hub on Step 1
   const rawPositionsByPlayer: Record<string, string[]> = {};
   const endRoomByPlayer: Record<string, string> = {};
   const staggerByPlayer: Record<string, number> = {};
   let maxTick = 1;
 
-  for (let idx = 0; idx < aliveOrder.length; idx++) {
-    const pid = aliveOrder[idx]!;
+  for (let idx = 0; idx < survivingAliveOrder.length; idx++) {
+    const pid = survivingAliveOrder[idx]!;
     const startRoom = players[pid]!.currentRoom;
     const endRoom = resolvedIntents[pid]!.destinationRoomId;
     const staggerTicks =
@@ -207,7 +353,7 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
   }
 
   const pathsByPlayer: Record<string, PlayerTickPath> = {};
-  for (const pid of aliveOrder) {
+  for (const pid of survivingAliveOrder) {
     const trail = rawPositionsByPlayer[pid]!;
     const padded = [...trail];
     const finalRoom = padded[padded.length - 1]!;
@@ -222,12 +368,20 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
     };
   }
 
-  // 4. Record killer escape direction on any previous-step corpses whose killer just departed TKP
-  const workingCorpses: CorpseState[] = input.corpses.map((c) => ({
-    ...c,
-    investigatedByIds: [...c.investigatedByIds]
-  }));
+  // Killed victims stay stationary at their kill room (`diedAtEnd: true`)
+  for (const vId of killedPlayerIds) {
+    const room = players[vId]!.currentRoom;
+    pathsByPlayer[vId] = {
+      playerId: vId,
+      startRoomId: room,
+      endRoomId: room,
+      positions: Array.from({ length: maxTick + 1 }, () => room),
+      diedAtEnd: true
+    };
+    endRoomByPlayer[vId] = room;
+  }
 
+  // 5. Record killer escape direction on any undiscovered/discovered corpse missing escape info
   for (const corpse of workingCorpses) {
     if (corpse.killerEscapeFloor) continue;
     const killerEndRoom = endRoomByPlayer[corpse.killerId];
@@ -240,111 +394,9 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
     }
   }
 
-  // 5. Evaluate Devil Kill Resolution (end-of-step; shared 1 kill/cycle quota)
-  //    ONLY alive Good players count as witnesses — Devil teammates in the same room NEVER block!
-  const kills: StepKill[] = [];
-  const killedPlayerIds = new Set<string>();
-  const killerWhoKilledThisStep = new Map<string, string>(); // killerId -> corpseId
-
-  if (!isForcedReturn && !cycleKillUsed) {
-    const goodByEndRoom = new Map<string, string[]>();
-    for (const pid of aliveOrder) {
-      const p = players[pid]!;
-      if (p.faction !== 'GOOD') continue;
-      const room = endRoomByPlayer[pid]!;
-      const arr = goodByEndRoom.get(room) ?? [];
-      arr.push(pid);
-      goodByEndRoom.set(room, arr);
-    }
-
-    const candidates: Array<{ killerId: string; mode: 'ambush' | 'stalk'; roomId: string; targetId?: string }> = [];
-
-    for (const dId of armedAmbushDevils) {
-      const room = endRoomByPlayer[dId]!;
-      const goods = goodByEndRoom.get(room) ?? [];
-      if (goods.length === 0) {
-        abortedKills.push({ killerId: dId, mode: 'ambush', roomId: room, reason: 'empty_room' });
-      } else if (goods.length >= 2) {
-        abortedKills.push({ killerId: dId, mode: 'ambush', roomId: room, reason: 'crowded_room' });
-      } else if (room === 'f1_infirmary') {
-        abortedKills.push({ killerId: dId, mode: 'ambush', roomId: room, reason: 'clinic_protected' });
-      } else {
-        candidates.push({ killerId: dId, mode: 'ambush', roomId: room, targetId: goods[0]! });
-      }
-    }
-
-    for (const [dId, targetId] of executingStalkByDevil.entries()) {
-      const room = endRoomByPlayer[dId]!;
-      const goods = goodByEndRoom.get(room) ?? [];
-      if (!goods.includes(targetId) || goods.length !== 1) {
-        abortedKills.push({
-          killerId: dId,
-          mode: 'stalk',
-          roomId: room,
-          reason: 'target_moved_or_crowded'
-        });
-      } else if (room === 'f1_infirmary') {
-        abortedKills.push({ killerId: dId, mode: 'stalk', roomId: room, reason: 'clinic_protected' });
-      } else {
-        candidates.push({ killerId: dId, mode: 'stalk', roomId: room, targetId });
-      }
-    }
-
-    if (candidates.length > 0) {
-      // Deterministic rotation among valid candidates (prefer ambush before stalk if mixed)
-      const ambushCandidates = candidates.filter((c) => c.mode === 'ambush');
-      const pool = ambushCandidates.length > 0 ? ambushCandidates : candidates;
-      const chosen = pool[Math.max(0, cycle + step - 2) % pool.length]!;
-      const victim = players[chosen.targetId!]!;
-      const roomNode = nodeMap.get(chosen.roomId)!;
-      const corpseId = `corpse_${cycle}_${step}_${victim.id}`;
-
-      const corpse: CorpseState = {
-        id: corpseId,
-        victimId: victim.id,
-        victimName: victim.displayName,
-        killerId: chosen.killerId,
-        roomId: chosen.roomId,
-        floor: roomNode.floor,
-        killedCycle: cycle,
-        killedStep: step,
-        discovered: false,
-        incineratedTamper: false,
-        tkpRevisitActive: false,
-        forensicWipedByDevil: false,
-        investigatedByIds: []
-      };
-      workingCorpses.push(corpse);
-      kills.push({
-        corpseId,
-        victimId: victim.id,
-        victimName: victim.displayName,
-        killerId: chosen.killerId,
-        mode: chosen.mode,
-        roomId: chosen.roomId,
-        cycle,
-        step
-      });
-      killedPlayerIds.add(victim.id);
-      killerWhoKilledThisStep.set(chosen.killerId, corpseId);
-      pathsByPlayer[victim.id]!.diedAtEnd = true;
-
-      for (const other of candidates) {
-        if (other.killerId !== chosen.killerId) {
-          abortedKills.push({
-            killerId: other.killerId,
-            mode: other.mode,
-            roomId: other.roomId,
-            reason: 'quota_used'
-          });
-        }
-      }
-    }
-  }
-
   // 6. Traffic & solo Good room telemetry for Room Gimmicks and Devil scent
   const trafficByRoom: Record<string, number> = {};
-  for (const pid of aliveOrder) {
+  for (const pid of survivingAliveOrder) {
     const path = pathsByPlayer[pid]!;
     const visitedThisStep = new Set<string>();
     for (let t = 1; t < path.positions.length; t++) {
@@ -358,8 +410,7 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
   }
 
   const endRoomOccupants = new Map<string, string[]>();
-  for (const pid of aliveOrder) {
-    if (killedPlayerIds.has(pid)) continue;
+  for (const pid of survivingAliveOrder) {
     const room = endRoomByPlayer[pid]!;
     const arr = endRoomOccupants.get(room) ?? [];
     arr.push(pid);
@@ -373,16 +424,15 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
   }
   soloGoodRoomsEnd.sort();
 
-  // 7. 3-Tier Clue Detection
-  //    Tier 3 (Explicit): same_node (moving), edge_swap, or final_room (sharing end room)
+  // 7. 3-Tier Clue Detection (surviving players only!)
   const encounters: Encounter[] = [];
   let encSeq = 0;
 
-  for (let i = 0; i < aliveOrder.length; i++) {
-    const idA = aliveOrder[i]!;
+  for (let i = 0; i < survivingAliveOrder.length; i++) {
+    const idA = survivingAliveOrder[i]!;
     const pathA = pathsByPlayer[idA]!;
-    for (let j = i + 1; j < aliveOrder.length; j++) {
-      const idB = aliveOrder[j]!;
+    for (let j = i + 1; j < survivingAliveOrder.length; j++) {
+      const idB = survivingAliveOrder[j]!;
       const pathB = pathsByPlayer[idB]!;
 
       let sawAtFinalRoomTick = false;
@@ -394,7 +444,6 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
         const prevB = pathB.positions[t - 1]!;
         const currB = pathB.positions[t]!;
 
-        // Edge-swap hallway crossing (opposite direction)
         if (currA === prevB && currB === prevA && currA !== prevA) {
           const edge = canonicalEdge(prevA, currA);
           const obscured = blackoutSet.has(edge[0]) || blackoutSet.has(edge[1]);
@@ -412,7 +461,6 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
           continue;
         }
 
-        // Same-node crossing while moving (or arriving together)
         const bothStationaryAtStart = prevA === currA && prevB === currB;
         const isHubDepartureWait =
           !isForcedReturn &&
@@ -444,7 +492,6 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
         }
       }
 
-      // Final room guarantee (covers both moving to same room X AND C staying at Y while D enters Y)
       if (!sawAtFinalRoomTick && pathA.endRoomId === pathB.endRoomId) {
         const endRoom = pathA.endRoomId;
         const isMeetingHubReturn = isForcedReturn && endRoom === map.hubNodeId;
@@ -469,7 +516,7 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
   const directionalClues: DirectionalClue[] = [];
   let clueSeq = 0;
 
-  for (const observerId of aliveOrder) {
+  for (const observerId of survivingAliveOrder) {
     const obsPath = pathsByPlayer[observerId]!;
     const seenDoorKey = new Set<string>();
     const seenWallKey = new Set<string>();
@@ -482,10 +529,9 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
       const nextDoorKey = new Set<string>();
       const nextWallKey = new Set<string>();
 
-      // Doorway sight -> IMPLICIT Lv2 (`implicit_count`: how many people inside, NO names!)
       for (const targetRoomId of obsNode.doorSightRoomIds ?? []) {
         const occupants: string[] = [];
-        for (const subId of aliveOrder) {
+        for (const subId of survivingAliveOrder) {
           if (subId === observerId) continue;
           if (pathsByPlayer[subId]!.positions[t] === targetRoomId) {
             occupants.push(subId);
@@ -513,14 +559,13 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
         }
       }
 
-      // Indoor wall-adjacent audio -> IMPLICIT Lv1 (`implicit_presence`: someone there or not, NO count/name!)
       if (!obsNode.isOutdoor) {
         for (const adjRoomId of obsNode.wallAdjacentRoomIds ?? []) {
           const adjRoom = nodeMap.get(adjRoomId);
           if (!adjRoom || adjRoom.isOutdoor) continue;
 
           const occupants: string[] = [];
-          for (const subId of aliveOrder) {
+          for (const subId of survivingAliveOrder) {
             if (subId === observerId) continue;
             if (pathsByPlayer[subId]!.positions[t] === adjRoomId) {
               occupants.push(subId);
@@ -555,14 +600,11 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
   }
 
   // 8. Persistent Corpse Discovery Check (only during Roaming steps, not forced return)
-  //    Killer never auto-discovers a corpse they just created on the exact same step!
-  const corpseDiscoveries: CorpseDiscoveryEvent[] = [];
   if (!isForcedReturn) {
     for (const corpse of workingCorpses) {
       if (corpse.discovered) continue;
 
-      const candidates = aliveOrder.filter((pid) => {
-        if (killedPlayerIds.has(pid)) return false;
+      const candidates = survivingAliveOrder.filter((pid) => {
         if (killerWhoKilledThisStep.get(pid) === corpse.id) return false;
         const p = players[pid]!;
         if (p.faction === 'EVIL' && resolvedIntents[pid]?.ignoreCorpse) return false;
@@ -572,7 +614,6 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
 
       if (candidates.length === 0) continue;
 
-      // Prefer Good finder over Devil self-report if both entered simultaneously
       const goodFinders = candidates.filter((id) => players[id]?.faction === 'GOOD');
       const finderId = (goodFinders.length > 0 ? goodFinders : candidates)[0]!;
       const finder = players[finderId]!;
@@ -607,7 +648,7 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
 
   // 9. Enabler Tasks (auto-completed on entering task room during Roaming)
   const currentDevilHistory: DevilHistoryEntry[] = [...devilStepHistory];
-  for (const pid of aliveOrder) {
+  for (const pid of survivingAliveOrder) {
     if (players[pid]?.faction === 'EVIL') {
       currentDevilHistory.push({
         cycle,
@@ -646,7 +687,7 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
         step,
         map,
         players,
-        aliveOrder,
+        aliveOrder: survivingAliveOrder,
         intents: resolvedIntents,
         pathsByPlayer,
         lastVoteByVoter,
@@ -669,12 +710,14 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
     isForcedReturn,
     map,
     players,
-    aliveOrder,
+    aliveOrder: survivingAliveOrder,
     pathsByPlayer,
     encounters,
     directionalClues,
     kills,
     abortedKills,
+    murderWitnessesByPlayer,
+    murderScreamsByPlayer,
     corpseDiscoveries,
     missingNotices,
     abandonedAnomalies,
@@ -698,6 +741,9 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
     directionalClues,
     kills,
     abortedKills,
+    killedNotices,
+    murderWitnessesByPlayer,
+    murderScreamsByPlayer,
     corpseDiscoveries,
     gimmickOutcomes: gimmickResult.gimmickOutcomes,
     taskCompletions: taskResult.completions,

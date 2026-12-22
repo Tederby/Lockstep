@@ -6,14 +6,13 @@ import {
   type Guild,
   type StringSelectMenuInteraction
 } from 'discord.js';
-import { CUSTOM_IDS } from '../../src/discord/dashboardManager.js';
+import { CUSTOM_IDS, DashboardManager } from '../../src/discord/dashboardManager.js';
 import { GameController } from '../../src/discord/gameController.js';
 import {
   handleButtonInteraction,
   handleSelectMenuInteraction
 } from '../../src/discord/interactions.js';
 import type { GuildStore } from '../../src/discord/guildStore.js';
-import type { DashboardManager } from '../../src/discord/dashboardManager.js';
 import type { VoiceManager } from '../../src/discord/voiceManager.js';
 import type { PrivateThreadManager } from '../../src/discord/threadManager.js';
 
@@ -284,24 +283,37 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
 
     const session = controller.getSession('g1')!;
     const devilId = Object.values(session.state.players).find((p) => p.faction === 'EVIL')!.id;
-    await controller.submitRoamingChoice(guild, devilId, 'f2_library');
-    const draft = controller.getOrCreateDraft('g1', devilId)!;
-    draft.devilMode = 'stalk';
-    draft.devilTargetId = undefined;
+    const goodId = Object.values(session.state.players).find((p) => p.faction === 'GOOD')!.id;
+    const goodSpecialBtn = {
+      guild,
+      customId: CUSTOM_IDS.SPECIAL_ACTION,
+      user: { id: goodId },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(goodSpecialBtn, controller);
+    expect(goodSpecialBtn.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('hanya untuk Devil'),
+        flags: MessageFlags.Ephemeral
+      })
+    );
 
+    await controller.submitRoamingChoice(guild, devilId, 'f2_library');
     const specialBtn = {
       guild,
       customId: CUSTOM_IDS.SPECIAL_ACTION,
       user: { id: devilId },
       memberPermissions: null,
-      reply: vi.fn(async () => undefined)
+      reply: vi.fn(async () => undefined),
+      deleteReply: vi.fn(async () => undefined)
     } as unknown as ButtonInteraction;
     await handleButtonInteraction(specialBtn, controller);
     const payload = (specialBtn.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
     const desc = payload.embeds[0].data.description as string;
-    expect(desc).toContain('Tujuan Langkah Ini:');
+    expect(desc).toContain('Arah Langkah Ini:');
     expect(desc).toContain('Perpustakaan');
-    expect(desc).toContain('belum memilih pemain target');
+    expect(desc).toContain('Radar Tugas Tinggi:');
   });
 
   it('updates themeId and spectatorMapMode via CFG_SELECT_THEME_SPECTATOR and serves omniscient map by mode', async () => {
@@ -455,5 +467,88 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     await handleButtonInteraction(hostPacing, controller);
     expect(hostPacing.deferUpdate).toHaveBeenCalledTimes(1);
     expect(controller.getSession('g1')?.devTest.pacingMode).toBe('auto');
+  });
+
+  it('shows gimmick hints (<=100 chars) in ROAMING_DEST_SELECT, Buka Peta label, and inline STEP_* controls', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+    await controller.startMatch(guild);
+    await controller.enterRoamingFromBriefingPhase(guild);
+    const session = controller.getSession('g1')!;
+
+    const dm = new DashboardManager({ get: vi.fn(), patch: vi.fn() } as unknown as GuildStore);
+    const msg = dm.buildDashboardMessage({
+      state: session.state,
+      map: controller.map,
+      renderCache: session.renderCache,
+      voiceChannelId: 'vc1'
+    });
+
+    const destMenuJson = msg.components[0]!.toJSON() as {
+      components: Array<{ custom_id: string; options: Array<{ value: string; description?: string }> }>;
+    };
+    const options = destMenuJson.components[0]!.options;
+    expect(options.length).toBeLessThanOrEqual(25);
+    for (const opt of options) {
+      expect((opt.description ?? '').length).toBeLessThanOrEqual(100);
+    }
+    const courtroomOpt = options.find((o) => o.value === 'f1_courtroom');
+    expect(courtroomOpt?.description).toContain('Kotak Suara');
+
+    const btnRowJson = msg.components[1]!.toJSON() as {
+      components: Array<{ custom_id: string; label?: string }>;
+    };
+    const mapBtn = btnRowJson.components.find((b) => b.custom_id === CUSTOM_IDS.VIEW_PERSONAL_MAP);
+    expect(mapBtn?.label).toBe('🗺️ Buka Peta');
+
+    // Good picks f1_courtroom -> inline STEP_GIMMICK_PLAYER select menu
+    const goodId = Object.values(session.state.players).find((p) => p.faction === 'GOOD')!.id;
+    const goodSelect = {
+      guild,
+      customId: CUSTOM_IDS.ROAMING_DEST_SELECT,
+      user: { id: goodId },
+      values: ['f1_courtroom'],
+      deferReply: vi.fn(async () => undefined),
+      editReply: vi.fn(async () => undefined),
+      deleteReply: vi.fn(async () => undefined)
+    } as unknown as StringSelectMenuInteraction;
+    await handleSelectMenuInteraction(goodSelect, controller);
+    const goodPayload = (goodSelect.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    const goodCompJson = goodPayload.components[0].toJSON() as {
+      components: Array<{ custom_id: string }>;
+    };
+    expect(goodCompJson.components[0]!.custom_id).toBe(CUSTOM_IDS.STEP_GIMMICK_PLAYER);
+
+    // Devil picks f2_library -> inline STEP_IGNORE_CORPSE button; Good picks f1_courtroom -> STEP_GIMMICK_PLAYER select
+    const devilId = Object.values(session.state.players).find((p) => p.faction === 'EVIL')!.id;
+    const devilSelect = {
+      guild,
+      customId: CUSTOM_IDS.ROAMING_DEST_SELECT,
+      user: { id: devilId },
+      values: ['f2_library'],
+      deferReply: vi.fn(async () => undefined),
+      editReply: vi.fn(async () => undefined),
+      deleteReply: vi.fn(async () => undefined)
+    } as unknown as StringSelectMenuInteraction;
+    await handleSelectMenuInteraction(devilSelect, controller);
+    const devilPayload = (devilSelect.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    const devilBtnJson = devilPayload.components[0].toJSON() as {
+      components: Array<{ custom_id: string }>;
+    };
+    expect(devilBtnJson.components.map((b) => b.custom_id)).toEqual([
+      CUSTOM_IDS.STEP_IGNORE_CORPSE
+    ]);
+
+    const ignoreBtn = {
+      guild,
+      customId: CUSTOM_IDS.STEP_IGNORE_CORPSE,
+      user: { id: devilId },
+      memberPermissions: null,
+      update: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(ignoreBtn, controller);
+    expect(controller.getOrCreateDraft('g1', devilId)?.ignoreCorpse).toBe(true);
+    expect(session.state.stepIntents[devilId]?.ignoreCorpse).toBe(true);
+    expect(ignoreBtn.update).toHaveBeenCalledTimes(1);
   });
 });

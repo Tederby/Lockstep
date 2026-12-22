@@ -15,6 +15,7 @@ import { getTheme } from '../config/themes.js';
 import {
   BOT_AI_NAMES,
   createBotAiId,
+  generateBotPreReturnKillIntents,
   generateBotStepIntents,
   generateBotVotes,
   getBotBriefingReadyIds
@@ -33,6 +34,7 @@ import {
   resolveDayVote,
   startGame,
   startRoamingFromBriefing,
+  submitPreReturnKillIntent,
   submitStepIntent,
   toggleReadyToRoam,
   toggleSpectatorInLobby,
@@ -43,7 +45,6 @@ import {
 import { getNodeMap } from '../engine/graph.js';
 import { createSeededRng } from '../engine/rng.js';
 import type {
-  DevilActionMode,
   GameConfig,
   GameResult,
   GameState,
@@ -86,8 +87,8 @@ function createDefaultDevTestSettings(): DevTestSettings {
 
 export interface PlayerStepDraft {
   destinationRoomId: string;
-  devilMode: DevilActionMode;
-  devilTargetId?: string;
+  killTargetId?: string;
+  stalkTargetId?: string;
   ignoreCorpse: boolean;
   gimmickTargetPlayerId?: string;
   gimmickTargetRoomId?: string;
@@ -239,7 +240,7 @@ export class GameController {
             embeds: payload.embeds ?? [],
             files: payload.files,
             attachments: [],
-            components: []
+            components: payload.components ?? []
           });
         } catch {
           if (typeof tracked.interaction.followUp === 'function') {
@@ -266,7 +267,12 @@ export class GameController {
       ms = session.state.config.roamingStepDurationSeconds * 1000;
       callback = () => void this.resolveCurrentStep(guild);
     } else if (phase === 'ROAMING_PAUSE') {
-      ms = session.state.config.roamingStepPauseSeconds * 1000;
+      const isPreReturn =
+        session.state.step >= session.state.config.roamingStepsPerCycle &&
+        (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+      ms = (isPreReturn
+        ? session.state.config.returnPrepPauseSeconds
+        : session.state.config.roamingStepPauseSeconds) * 1000;
       callback = () => void this.advanceFromPause(guild);
     } else if (phase === 'DAY_REPORT') {
       ms = session.state.config.dayReportDurationSeconds * 1000;
@@ -655,8 +661,13 @@ export class GameController {
       await this.threads.setEvilThreadLocked(guild.id, true);
     }
 
-    // Pre-render Briefing Event Card into RAM
+    // Pre-render Briefing Event Card AND Step-0 initial maps (Task room / Devil Radar) into RAM
     const allTasks = Object.values(session.state.cycleTasks);
+    await session.renderCache.preRenderInitialCycleMaps(this.map, session.state, {
+      themeTitle: theme.title,
+      avatarCache: session.avatarCache,
+      format: 'webp'
+    });
     await session.renderCache.preRenderBriefingCard({
       cycle: session.state.cycle,
       activeTaskCount: allTasks.length,
@@ -698,7 +709,11 @@ export class GameController {
     try {
       session.state = startRoamingFromBriefing(session.state);
       session.drafts.clear();
-      await this.preparePublicRoamingOverview(session);
+      await session.renderCache.preRenderInitialCycleMaps(this.map, session.state, {
+        themeTitle: getTheme(session.state.config.themeId).title,
+        avatarCache: session.avatarCache,
+        format: 'webp'
+      });
       await this.threads.setEvilThreadLocked(guild.id, false);
       session.lastMuteFailures = await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
       this.playPhaseSfx(guild.id, session, 'roaming_start');
@@ -745,8 +760,8 @@ export class GameController {
       const existing = session.state.stepIntents[playerId];
       draft = {
         destinationRoomId: existing?.destinationRoomId ?? 'STAY',
-        devilMode: existing?.devilMode ?? 'none',
-        devilTargetId: existing?.devilTargetId,
+        killTargetId: existing?.killTargetId,
+        stalkTargetId: existing?.stalkTargetId,
         ignoreCorpse: existing?.ignoreCorpse ?? false,
         gimmickTargetPlayerId: existing?.gimmickTargetPlayerId,
         gimmickTargetRoomId: existing?.gimmickTargetRoomId
@@ -754,6 +769,99 @@ export class GameController {
       session.drafts.set(playerId, draft);
     }
     return draft;
+  }
+
+  public async setDevilKillTarget(
+    guild: Guild,
+    devilId: string,
+    targetId: string | undefined
+  ): Promise<boolean> {
+    const session = this.sessions.get(guild.id);
+    if (!session || session.transitioning) return false;
+    const devil = session.state.players[devilId];
+    if (!devil || !devil.alive || devil.spectator || devil.faction !== 'EVIL') return false;
+
+    if (session.state.phase === 'ROAMING_PAUSE') {
+      session.state = submitPreReturnKillIntent(session.state, devilId, targetId, this.map);
+      return true;
+    }
+
+    if (session.state.phase === 'ROAMING_STEP') {
+      const draft = this.getOrCreateDraft(guild.id, devilId);
+      if (!draft) return false;
+      draft.killTargetId = targetId;
+      if (session.state.stepIntents[devilId]) {
+        session.state = submitStepIntent(
+          session.state,
+          {
+            playerId: devilId,
+            destinationRoomId: draft.destinationRoomId,
+            killTargetId: draft.killTargetId,
+            stalkTargetId: draft.stalkTargetId,
+            ignoreCorpse: draft.ignoreCorpse,
+            gimmickTargetPlayerId: draft.gimmickTargetPlayerId,
+            gimmickTargetRoomId: draft.gimmickTargetRoomId
+          },
+          this.map
+        );
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  public async submitDevilStalkChoice(
+    guild: Guild,
+    devilId: string,
+    targetId: string,
+    interaction?: ButtonInteraction | StringSelectMenuInteraction
+  ): Promise<{ ok: boolean; stepResolved: boolean }> {
+    const session = this.sessions.get(guild.id);
+    if (!session || session.transitioning || session.state.phase !== 'ROAMING_STEP') {
+      return { ok: false, stepResolved: false };
+    }
+    const devil = session.state.players[devilId];
+    if (!devil || !devil.alive || devil.spectator || devil.faction !== 'EVIL') {
+      return { ok: false, stepResolved: false };
+    }
+    const draft = this.getOrCreateDraft(guild.id, devilId);
+    if (!draft) return { ok: false, stepResolved: false };
+
+    draft.stalkTargetId = targetId;
+    const intent: StepIntent = {
+      playerId: devilId,
+      destinationRoomId: draft.destinationRoomId,
+      killTargetId: draft.killTargetId,
+      stalkTargetId: draft.stalkTargetId,
+      ignoreCorpse: draft.ignoreCorpse,
+      gimmickTargetPlayerId: draft.gimmickTargetPlayerId,
+      gimmickTargetRoomId: draft.gimmickTargetRoomId
+    };
+    session.state = submitStepIntent(session.state, intent, this.map);
+    if (interaction) {
+      this.registerStepEphemeral(guild.id, devilId, interaction);
+    }
+
+    if (session.devTest.enabled && session.devTest.pacingMode === 'auto') {
+      const aliveHumans = getAlivePlayers(session.state).filter((p) => !p.isBotAi);
+      if (aliveHumans.length > 0 && aliveHumans.every((p) => session.state.stepIntents[p.id] !== undefined)) {
+        const rng = createSeededRng(session.state.seedState);
+        const botIntents = generateBotStepIntents(session.state, this.map, rng);
+        session.state = { ...session.state, seedState: rng.getState() };
+        for (const botIntent of Object.values(botIntents)) {
+          session.state = submitStepIntent(session.state, botIntent, this.map);
+        }
+      }
+    }
+
+    if (!this.isManualDevTest(session) && haveAllAliveSubmittedStepIntents(session.state)) {
+      await this.resolveCurrentStep(guild);
+      return { ok: true, stepResolved: true };
+    }
+
+    await this.refreshDashboard(guild);
+    return { ok: true, stepResolved: false };
   }
 
   public async submitRoamingChoice(
@@ -770,11 +878,12 @@ export class GameController {
     if (!draft) return { ok: false, stepResolved: false };
 
     draft.destinationRoomId = destinationRoomId;
+    draft.stalkTargetId = undefined; // Explicit dropdown destination clears 1-step stalk
     const intent: StepIntent = {
       playerId,
       destinationRoomId: draft.destinationRoomId,
-      devilMode: draft.devilMode,
-      devilTargetId: draft.devilTargetId,
+      killTargetId: draft.killTargetId,
+      stalkTargetId: undefined,
       ignoreCorpse: draft.ignoreCorpse,
       gimmickTargetPlayerId: draft.gimmickTargetPlayerId,
       gimmickTargetRoomId: draft.gimmickTargetRoomId
@@ -831,8 +940,8 @@ export class GameController {
           {
             playerId: p.id,
             destinationRoomId: draft.destinationRoomId,
-            devilMode: draft.devilMode,
-            devilTargetId: draft.devilTargetId,
+            killTargetId: draft.killTargetId,
+            stalkTargetId: draft.stalkTargetId,
             ignoreCorpse: draft.ignoreCorpse,
             gimmickTargetPlayerId: draft.gimmickTargetPlayerId,
             gimmickTargetRoomId: draft.gimmickTargetRoomId
@@ -898,6 +1007,20 @@ export class GameController {
     this.clearTimer(session);
     try {
       const theme = getTheme(session.state.config.themeId);
+      const willEnterMeeting =
+        (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) > 0 ||
+        session.state.step >= session.state.config.roamingStepsPerCycle;
+
+      // Dev Test bots may trigger a Tick-0 pre-return kill before Forced Return
+      if (willEnterMeeting && session.devTest.enabled) {
+        const rng = createSeededRng(session.state.seedState);
+        const preKills = generateBotPreReturnKillIntents(session.state, this.map, rng);
+        session.state = { ...session.state, seedState: rng.getState() };
+        for (const [dId, targetId] of Object.entries(preKills)) {
+          session.state = submitPreReturnKillIntent(session.state, dId, targetId, this.map);
+        }
+      }
+
       const { state: nextState, enteredMeeting, cycleReport } = advanceFromRoamingPause(
         session.state,
         this.map,
@@ -913,7 +1036,31 @@ export class GameController {
         return;
       }
 
-      // Forced return complete -> Pre-render personal maps & Corpse/Missing Event Card BEFORE unmuting!
+      // Notify pre-return kill victims / explicit witnesses / scream hearers immediately!
+      if (cycleReport && cycleReport.forcedReturnResult.kills.length > 0) {
+        for (const kill of cycleReport.forcedReturnResult.kills) {
+          const isBot = Boolean(session.state.players[kill.victimId]?.isBotAi);
+          await this.threads.addEliminatedPlayer(guild.id, kill.victimId, kill.victimName, isBot);
+        }
+        const corpseNamesByRoom: Record<string, string> = {};
+        for (const c of session.state.corpses) {
+          if (c.discovered) corpseNamesByRoom[c.roomId] = c.victimName;
+        }
+        await session.renderCache.preRenderStep(
+          this.map,
+          cycleReport.forcedReturnResult,
+          session.state.players,
+          {
+            themeTitle: theme.title,
+            avatarCache: session.avatarCache,
+            corpseNamesByRoom,
+            format: 'webp'
+          }
+        );
+        await this.pushStepEphemerals(session);
+      }
+
+      // Forced return complete -> Pre-render Corpse/Missing Event Card BEFORE unmuting!
       const nodeMap = getNodeMap(this.map);
       if (cycleReport) {
         await session.renderCache.preRenderCorpseCard({
@@ -1149,7 +1296,11 @@ export class GameController {
       });
       session.drafts.clear();
       session.renderCache.clear();
-      await this.preparePublicRoamingOverview(session);
+      await session.renderCache.preRenderInitialCycleMaps(this.map, session.state, {
+        themeTitle: theme.title,
+        avatarCache: session.avatarCache,
+        format: 'webp'
+      });
       await this.threads.setEvilThreadLocked(guild.id, false);
       session.lastMuteFailures = await this.voice.syncPhaseMutes(guild, binding.voiceChannelId, session.state);
       this.playPhaseSfx(guild.id, session, 'roaming_start');

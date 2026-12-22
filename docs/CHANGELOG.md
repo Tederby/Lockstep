@@ -1,5 +1,26 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Devil Rework: Tick-0 Same-Room Kill, 1-Step Pure-Movement Stalk, Pre-Return Window & Native Canvas Stability Fix
+- **Pure Engine Rework (`src/engine/types.ts`, `src/config/defaults.ts`, `src/engine/simulation.ts`, `src/engine/intel.ts`, `src/engine/gameState.ts`, `src/engine/botAi.ts`, `src/engine/balanceSim.ts`):**
+  - Replaced `ambush`/`stalk` auto-kill modes with **Tick-0 same-room kill (`killTargetId`)** + **1-step pure-movement Stalk (`stalkTargetId`, active from Step 1, resets every step, no auto-kill)**.
+  - Added `returnPrepPauseSeconds` (`10s`) uniform pre-return pause before `n + 1` Forced Return so Devils can execute a final same-room kill before heading back to `f1_courtroom`.
+  - Added `killedNotices` (victim fails to move and receives death alert), `murderWitnessesByPlayer` (other alive Good players in the kill room see who killed whom and auto-trigger `corpseDiscoveries` alarm), and `murderScreamsByPlayer` (adjacent indoor wall/door rooms hear an implicit scream without auto-alarm).
+  - Updated `botAi.ts` (`generateBotPreReturnKillIntents`, updated Devil heuristics) and `balanceSim.ts` (`3+1` loop).
+- **Renderer Step-0 Maps, Solo-Room Scent & Native Crash Fix (`src/renderer/baseMap.ts`, `src/renderer/mapRenderer.ts`, `src/renderer/cache.ts`, `src/renderer/testRender.ts`):**
+  - Added `preRenderInitialCycleMaps()` (Step-0 Task map for Good / High-Risk Task Radar map for Devil before L1) and subtle crimson-dashed `Solo Lalu` (`previousStepSoloRooms`) highlight on `renderEvilTacticalMap()`.
+  - Memoized in-flight floor PNG promises in `baseMap.ts` and converted `cache.ts` batch rendering from `Promise.all` to sequential loops, fixing a Windows Node v24 native `@napi-rs/canvas` crash under concurrent WebP encodes.
+- **Discord `🩸 Aksi Devil` & Under-Map `🗡️ Bunuh` (`src/config/themes.ts`, `src/discord/dashboardManager.ts`, `src/discord/personalMapPayload.ts`, `src/discord/gameController.ts`, `src/discord/interactions.ts`):**
+  - Replaced `⚡ Aksi Khusus` with dedicated **`🩸 Aksi Devil`** (rejects non-Devils ephemerally without leaking identity), enabled `🗺️ Buka Peta` from `BRIEFING_MEETING`, translated all `AbortedKill` reasons to natural Indonesian, and attached direct **`🗡️ Bunuh [Nama]`** button / `DEVIL_KILL_SELECT` dropdown directly beneath Devil's pushed ephemeral map when sharing a room with killable Good player(s).
+- **Verification:** `npm run typecheck`, `npm run build`, `npm test` (**10 suites, 41/41 passing**), `npm run test:render` (`devil_cheatsheet.webp` **89.0 KB**, `spectator_godview.webp` **89.6 KB**, visually verified), and `npm run test:balance` (`6p`: 86.0%, `8p`: 97.0%, `10p`: 97.8% Kill Success).
+
+## 2026-12-23 — Informative Room Dropdown, Inline Ephemeral Step Controls & `🗺️ Buka Peta`
+- **Room Dropdown Hints & Button Copy (`src/config/gimmicks.ts`, `src/config/themes.ts`, `src/discord/dashboardManager.ts`, `src/discord/personalMapPayload.ts`):**
+  - Added `dropdownHint` to all 8 gimmicks and rendered `[Floor]`, `🔍 TKP`, `⚠️ Blackout`, and gimmick/wing hints directly inside `ROAMING_DEST_SELECT` option descriptions (clamped `<= 100` chars).
+  - Renamed the fallback map button from `"Jejak"` to **`🗺️ Buka Peta`** and restored personal map embed title to `🗺️ Peta & Catatan`.
+- **Direct Inline Step Controls (`src/discord/interactions.ts`):**
+  - Upgraded `ROAMING_DEST_SELECT` confirmation ephemeral (`buildStepConfirmationPayload`) with automatic Task/Gimmick/TKP previews plus inline interactive controls (`STEP_GIMMICK_PLAYER` for Good at `f1_courtroom`; `STEP_DEVIL_NONE`/`AMBUSH`/`STALK`/`STEP_IGNORE_CORPSE`, `STEP_DEVIL_TARGET`, and `STEP_GIMMICK_ROOM` for Devil), syncing directly to `draft` and `stepIntents` via `interaction.update()` so auto-push keeps replacing the same ephemeral.
+- **Verification & Tests:** Extended `tests/discord/interactions.test.ts`. `npm run typecheck`, `npm run build`, and `npm test` (**10 suites, 40/40 passing**).
+
 ## 2026-12-23 — Auto-Push Zero-Stack Ephemerals, `footstep` SFX, Live Dev Test Pacing & Dashboard Polish
 - **Zero-Stack Ephemerals & Auto-Push Step Maps (`src/discord/personalMapPayload.ts`, `src/discord/gameController.ts`, `src/discord/interactions.ts`):**
   - Extracted `buildPersonalMapPayload()` into `personalMapPayload.ts` so `GameController` and `interactions.ts` share the exact pre-rendered personal/spectator map formatter without circular imports.

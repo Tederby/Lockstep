@@ -81,6 +81,7 @@ export interface GameConfig {
   roamingStepsPerCycle: number;
   roamingStepDurationSeconds: number;
   roamingStepPauseSeconds: number;
+  returnPrepPauseSeconds: number;
   briefingDurationSeconds: number;
   dayReportDurationSeconds: number;
   discussionVoteDurationSeconds: number;
@@ -149,8 +150,10 @@ export interface StepIntent {
   playerId: string;
   /** Node ID or 'STAY' */
   destinationRoomId: string;
-  devilMode?: DevilActionMode;
-  devilTargetId?: string;
+  /** Devil Tick-0 kill target (must be an alive Good player currently in the Devil's starting room) */
+  killTargetId?: string;
+  /** Devil 1-step pure-movement follow target (active from Step 1, resets every step) */
+  stalkTargetId?: string;
   /** Devil-only toggle to walk past undiscovered corpses silently without triggering discovery */
   ignoreCorpse?: boolean;
   /** Target player for room gimmicks like f1_courtroom Kotak Suara */
@@ -190,12 +193,31 @@ export interface DirectionalClue {
   obscuredByBlackout: boolean;
 }
 
+export interface MurderWitnessNotice {
+  killerId: string;
+  killerName: string;
+  victimId: string;
+  victimName: string;
+  roomId: string;
+}
+
+export interface MurderScreamNotice {
+  roomId: string;
+}
+
+export interface KilledVictimNotice {
+  victimId: string;
+  roomId: string;
+  cycle: number;
+  step: number;
+}
+
 export interface StepKill {
   corpseId: string;
   victimId: string;
   victimName: string;
   killerId: string;
-  mode: 'ambush' | 'stalk';
+  mode: 'same_room' | 'pre_return';
   roomId: string;
   cycle: number;
   step: number;
@@ -203,16 +225,15 @@ export interface StepKill {
 
 export interface AbortedKill {
   killerId: string;
-  mode: 'ambush' | 'stalk';
+  mode: 'kill' | 'stalk';
   roomId: string;
   reason:
-    | 'empty_room'
-    | 'crowded_room'
+    | 'not_in_same_room'
     | 'clinic_protected'
+    | 'hub_step1_protected'
     | 'stalk_blocked'
-    | 'stalk_step1_cooldown'
-    | 'target_moved_or_crowded'
-    | 'quota_used';
+    | 'quota_used'
+    | 'invalid_target';
 }
 
 export interface CorpseDiscoveryEvent {
@@ -315,6 +336,8 @@ export interface GoodStepIntel {
   isForcedReturn: boolean;
   path: PlayerTickPath;
   sightings: PersonalSighting[];
+  murderWitnesses?: MurderWitnessNotice[];
+  murderScreams?: MurderScreamNotice[];
   gimmickOutcome?: GimmickOutcome;
   taskCompletion?: TaskCompletionOutcome;
   tkpRevisit?: TkpRevisitOutcome;
@@ -345,7 +368,7 @@ export interface DevilStepIntel {
     targetId: string;
     targetName: string;
     roomId: string;
-    mode: 'ambush' | 'stalk';
+    mode: 'same_room' | 'pre_return';
   };
   abortedKill?: AbortedKill;
   gimmickOutcome?: GimmickOutcome;
@@ -370,6 +393,9 @@ export interface StepSimulationResult {
   directionalClues: DirectionalClue[];
   kills: StepKill[];
   abortedKills: AbortedKill[];
+  killedNotices: Record<string, KilledVictimNotice>;
+  murderWitnessesByPlayer: Record<string, MurderWitnessNotice[]>;
+  murderScreamsByPlayer: Record<string, MurderScreamNotice[]>;
   corpseDiscoveries: CorpseDiscoveryEvent[];
   gimmickOutcomes: GimmickOutcome[];
   taskCompletions: TaskCompletionOutcome[];

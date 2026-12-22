@@ -11,9 +11,9 @@ import {
 import { getRoomGimmick, listRoomGimmicks } from '../config/gimmicks.js';
 import { getSelectableNodes } from '../config/mapLoader.js';
 import { getTheme, listThemeIds } from '../config/themes.js';
-import { getAlivePlayers, submitStepIntent } from '../engine/gameState.js';
+import { getAlivePlayers, getKillableGoodTargetsInRoom, submitStepIntent } from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
-import type { DevilActionMode, SpectatorMapMode } from '../engine/types.js';
+import type { SpectatorMapMode } from '../engine/types.js';
 import { CUSTOM_IDS } from './dashboardManager.js';
 import type {
   DevTestRoleOverride,
@@ -260,7 +260,169 @@ function buildGimmickGuideEmbed(controller: GameController): EmbedBuilder {
     );
 }
 
-function buildSpecialActionPanel(
+function buildStepConfirmationPayload(
+  controller: GameController,
+  session: GuildSession,
+  playerId: string,
+  destinationRoomId: string
+): {
+  content: string | null;
+  embeds: EmbedBuilder[];
+  components: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>>;
+} {
+  const state = session.state;
+  const player = state.players[playerId]!;
+  const draft = controller.getOrCreateDraft(session.guildId, playerId)!;
+  const nodeMap = getNodeMap(controller.map);
+  const alive = getAlivePlayers(state);
+  const effectiveRoomId =
+    destinationRoomId === 'STAY' ? player.currentRoom : destinationRoomId;
+  const destLabel =
+    destinationRoomId === 'STAY'
+      ? `Diam di Tempat (${nodeMap.get(player.currentRoom)?.name ?? player.currentRoom})`
+      : (nodeMap.get(destinationRoomId)?.name ?? destinationRoomId);
+
+  const lines: string[] = [
+    `⏳ **Langkah ${state.step} terkunci:** **${destLabel}**`,
+    '*Peta & hasil langkah akan muncul otomatis di pesan ini begitu langkah selesai.*'
+  ];
+
+  // Automatic Task preview
+  const task = state.cycleTasks[playerId];
+  if (player.faction === 'GOOD' && task && !task.completed && task.roomId === effectiveRoomId) {
+    lines.push(
+      `🔧 **Tugas Otomatis:** **${task.taskTitle}** akan otomatis diselesaikan di akhir langkah.`
+    );
+  }
+
+  // Automatic Room Gimmick preview
+  const gimmick = getRoomGimmick(effectiveRoomId);
+  if (gimmick) {
+    lines.push(`✨ **Gimmick Otomatis (${gimmick.name}):** ${gimmick.shortDesc}`);
+  }
+
+  // Active TKP revisit preview
+  const activeCorpse = state.corpses.find(
+    (c) => c.discovered && c.tkpRevisitActive && c.roomId === effectiveRoomId
+  );
+  if (activeCorpse) {
+    lines.push(
+      player.faction === 'EVIL'
+        ? `🔍 **TKP Aktif (${activeCorpse.victimName}):** Otomatis hapus jejak & tanam benang palsu.`
+        : `🔍 **TKP Aktif (${activeCorpse.victimName}):** Otomatis periksa forensik arah pelarian.`
+    );
+  }
+
+  const components: Array<
+    ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>
+  > = [];
+
+  if (player.faction === 'EVIL') {
+    const isPreReturnPause =
+      state.phase === 'ROAMING_PAUSE' &&
+      state.step >= state.config.roamingStepsPerCycle &&
+      (state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+    const highRiskRooms = Object.values(state.cycleTasks)
+      .filter((t) => !t.completed && t.risk === 'high' && state.players[t.playerId]?.alive)
+      .map((t) => nodeMap.get(t.roomId)?.shortLabel ?? t.roomId);
+    const killTargets = getKillableGoodTargetsInRoom(state, controller.map, playerId, isPreReturnPause);
+    const armedKillName = draft.killTargetId
+      ? (state.players[draft.killTargetId]?.displayName ?? draft.killTargetId)
+      : null;
+
+    lines.push(
+      '',
+      `🩸 Kuota Kill: ${state.cycleKillUsed ? '**Terpakai**' : '**Tersedia**'} · Abaikan Mayat: **${draft.ignoreCorpse ? 'ON' : 'OFF'}**` +
+        (armedKillName ? ` · 🗡️ Target Kill: **${armedKillName}**` : '')
+    );
+    if (highRiskRooms.length > 0) {
+      lines.push(`📡 **Radar Tugas Tinggi:** ${highRiskRooms.join(', ')}`);
+    }
+
+    const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(CUSTOM_IDS.STEP_IGNORE_CORPSE)
+        .setLabel('🙈 Abaikan Mayat')
+        .setStyle(draft.ignoreCorpse ? ButtonStyle.Success : ButtonStyle.Secondary)
+    );
+    if (killTargets.length === 1) {
+      const target = killTargets[0]!;
+      actionRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.DEVIL_KILL_BTN)
+          .setLabel(`🗡️ Bunuh ${target.displayName}`)
+          .setStyle(ButtonStyle.Danger)
+      );
+    }
+    if (armedKillName) {
+      actionRow.addComponents(
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.DEVIL_CLEAR_KILL)
+          .setLabel('Batalkan Kill')
+          .setStyle(ButtonStyle.Secondary)
+      );
+    }
+    components.push(actionRow);
+
+    if (killTargets.length >= 2) {
+      components.push(
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(CUSTOM_IDS.DEVIL_KILL_SELECT)
+            .setPlaceholder('Pilih target kill di ruangan ini (ada saksi!)')
+            .addOptions(
+              killTargets.slice(0, 25).map((t) => ({
+                label: `Bunuh ${t.displayName}`,
+                description: 'Dieksekusi sebelum perpindahan langkah ini',
+                value: t.id,
+                default: draft.killTargetId === t.id
+              }))
+            )
+        )
+      );
+    }
+
+    if (effectiveRoomId === 'ext_warehouse' || effectiveRoomId === 'ext_sunroom') {
+      const selectableRooms = getSelectableNodes(controller.map).slice(0, 25);
+      const roomMenu = new StringSelectMenuBuilder()
+        .setCustomId(CUSTOM_IDS.STEP_GIMMICK_ROOM)
+        .setPlaceholder('Pilih Ruangan Target Blackout')
+        .addOptions(
+          selectableRooms.map((r) => ({
+            label: r.name,
+            value: r.id,
+            default: draft.gimmickTargetRoomId === r.id
+          }))
+        );
+      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(roomMenu));
+    }
+  } else if (effectiveRoomId === 'f1_courtroom') {
+    const others = alive.filter((p) => p.id !== playerId);
+    if (others.length > 0) {
+      const voteBoxMenu = new StringSelectMenuBuilder()
+        .setCustomId(CUSTOM_IDS.STEP_GIMMICK_PLAYER)
+        .setPlaceholder('Kotak Suara: Pilih pemain yang ingin dicek (opsional)')
+        .addOptions(
+          others.slice(0, 25).map((p) => ({
+            label: p.displayName,
+            description: 'Cek pilihan voting anonim rapat terakhir',
+            value: p.id,
+            default: draft.gimmickTargetPlayerId === p.id
+          }))
+        );
+      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(voteBoxMenu));
+    }
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x5c4b3b)
+    .setTitle(`🔒 Langkah ${state.step} Terkunci`)
+    .setDescription(lines.join('\n'));
+
+  return { content: null, embeds: [embed], components };
+}
+
+function buildDevilActionPanel(
   controller: GameController,
   session: GuildSession,
   playerId: string,
@@ -273,169 +435,170 @@ function buildSpecialActionPanel(
   const player = state.players[playerId]!;
   const nodeMap = getNodeMap(controller.map);
   const currentRoomName = nodeMap.get(player.currentRoom)?.name ?? player.currentRoom;
-  const hasSubmittedIntent = state.stepIntents[playerId] !== undefined;
-  const destLabel =
-    draft.destinationRoomId === 'STAY'
-      ? 'Diam di Tempat'
-      : (nodeMap.get(draft.destinationRoomId)?.name ?? draft.destinationRoomId);
-  const destStatus = hasSubmittedIntent
-    ? 'terkunci'
-    : 'belum dipilih di dropdown';
-
-  const task = state.cycleTasks[playerId];
   const alive = getAlivePlayers(state);
+  const isPreReturnPause =
+    state.phase === 'ROAMING_PAUSE' &&
+    state.step >= state.config.roamingStepsPerCycle &&
+    (state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+
+  const armedKillId = isPreReturnPause
+    ? state.stepIntents[playerId]?.killTargetId
+    : draft.killTargetId;
+  const armedKillName = armedKillId
+    ? (state.players[armedKillId]?.displayName ?? armedKillId)
+    : null;
+  const stalkName = draft.stalkTargetId
+    ? (state.players[draft.stalkTargetId]?.displayName ?? draft.stalkTargetId)
+    : null;
+  const destLabel =
+    draft.stalkTargetId && stalkName
+      ? `👣 Buntuti ${stalkName} (1 langkah)`
+      : state.stepIntents[playerId]
+        ? (draft.destinationRoomId === 'STAY'
+            ? 'Diam di Tempat'
+            : (nodeMap.get(draft.destinationRoomId)?.name ?? draft.destinationRoomId))
+        : 'Belum dipilih';
+
   const lines: string[] = [
     `📍 Lokasi Saat Ini: **${currentRoomName}**`,
-    `🧭 Tujuan Langkah Ini: **${destLabel}** *(${destStatus})*`
+    `🧭 Arah Langkah Ini: **${destLabel}**`,
+    `🩸 Kuota Kill Siklus ${state.cycle}: ${state.cycleKillUsed ? '**Sudah Terpakai**' : '**Tersedia (1 kill)**'}`,
+    `🙈 Abaikan Mayat: **${draft.ignoreCorpse ? 'ON (Lewati tanpa alarm)' : 'OFF (Lapor otomatis)'}**`
   ];
-  const components: Array<ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>> = [];
 
-  if (player.faction === 'EVIL') {
-    const modeLabel =
-      draft.devilMode === 'ambush'
-        ? '🗡️ Sergap Ruangan (Ambush)'
-        : draft.devilMode === 'stalk'
-          ? '👣 Buru Target (Stalk)'
-          : '👁️ Jalan Normal';
-    lines.push(
-      `🩸 Kuota Eliminasi Siklus ${state.cycle}: ${state.cycleKillUsed ? '**Sudah Terpakai**' : '**Tersedia (1 kill)**'}`,
-      `⚙️ Mode Langkah Ini: **${modeLabel}**`,
-      `🙈 Abaikan Mayat: **${draft.ignoreCorpse ? 'ON (Lewati tanpa alarm)' : 'OFF (Lapor otomatis)'}**`
-    );
+  if (armedKillName) {
+    lines.push(`🗡️ **Kill Terkunci:** **${armedKillName}** akan dibunuh sebelum perpindahan dimulai!`);
+  }
+  if (state.devilStalkBlockedNextStep) {
+    lines.push('⚠️ *Buntuti sedang diblokir tugas risiko tinggi pada langkah ini.*');
+  }
 
-    if (draft.devilMode === 'stalk' && !draft.devilTargetId) {
-      lines.push(
-        '⚠️ **Peringatan:** Mode **Buru Target** aktif, tetapi kamu **belum memilih pemain target** di dropdown bawah!'
-      );
-    }
+  const highRiskRooms = Object.values(state.cycleTasks)
+    .filter((t) => !t.completed && t.risk === 'high' && state.players[t.playerId]?.alive)
+    .map((t) => nodeMap.get(t.roomId)?.shortLabel ?? t.roomId);
+  lines.push(
+    highRiskRooms.length > 0
+      ? `📡 **Radar Tugas Tinggi:** ${highRiskRooms.join(', ')}`
+      : '📡 **Radar Tugas Tinggi:** Tidak ada tugas risiko tinggi tersisa.'
+  );
+  if (state.previousStepSoloRooms.length > 0) {
+    const soloNames = state.previousStepSoloRooms.map((rid) => nodeMap.get(rid)?.shortLabel ?? rid);
+    lines.push(`🎯 **Tahanan Sendirian (Langkah Lalu):** ${soloNames.join(', ')}`);
+  }
 
-    if (state.step <= 1) {
-      lines.push('ℹ️ *Buru Target aktif mulai Langkah 2; di Langkah 1 gunakan Sergap Ruangan.*');
-    } else if (state.devilStalkBlockedNextStep) {
-      lines.push('⚠️ *Mode Buru Target sedang diblokir tugas risiko tinggi pada langkah ini.*');
-    }
-
-    // Live High-Risk Task Radar for Devil
-    const highRiskRooms = Object.values(state.cycleTasks)
-      .filter((t) => !t.completed && t.risk === 'high' && state.players[t.playerId]?.alive)
-      .map((t) => nodeMap.get(t.roomId)?.shortLabel ?? t.roomId);
-    lines.push(
-      highRiskRooms.length > 0
-        ? `📡 **Radar Tugas Tinggi:** ${highRiskRooms.join(', ')}`
-        : '📡 **Radar Tugas Tinggi:** Tidak ada tugas risiko tinggi tersisa.'
-    );
-
-    // Multi-Devil live teammate visibility + private thread link
-    const mates = alive.filter((p) => p.faction === 'EVIL' && p.id !== playerId);
-    if (mates.length > 0) {
-      const evilThreadId = controller.getEvilThreadId(session.guildId);
-      if (evilThreadId) {
-        lines.push(`💬 **Koordinasi Devil:** <#${evilThreadId}>`);
-      }
-      for (const mate of mates) {
-        const mateDraft = session.drafts.get(mate.id);
-        const mateRoom = nodeMap.get(mate.currentRoom)?.shortLabel ?? mate.currentRoom;
-        const destLabel =
-          !mateDraft || mateDraft.destinationRoomId === 'STAY'
+  // Multi-Devil live teammate visibility + private thread link
+  const mates = alive.filter((p) => p.faction === 'EVIL' && p.id !== playerId);
+  if (mates.length > 0) {
+    const evilThreadId = controller.getEvilThreadId(session.guildId);
+    if (evilThreadId) lines.push(`💬 **Koordinasi Devil:** <#${evilThreadId}>`);
+    for (const mate of mates) {
+      const mateDraft = session.drafts.get(mate.id);
+      const mateRoom = nodeMap.get(mate.currentRoom)?.shortLabel ?? mate.currentRoom;
+      const mateDest =
+        mateDraft?.stalkTargetId
+          ? `Buntuti ${state.players[mateDraft.stalkTargetId]?.displayName ?? mateDraft.stalkTargetId}`
+          : !mateDraft || mateDraft.destinationRoomId === 'STAY'
             ? 'Diam / belum pilih'
             : (nodeMap.get(mateDraft.destinationRoomId)?.shortLabel ?? mateDraft.destinationRoomId);
-        const mateMode = mateDraft?.devilMode ?? 'none';
-        lines.push(`🤝 **${mate.displayName}** (di ${mateRoom}) → **${destLabel}** [${mateMode}]`);
-      }
-    }
-
-    // Mode dropdown
-    const modeMenu = new StringSelectMenuBuilder()
-      .setCustomId(CUSTOM_IDS.DEVIL_MODE_SELECT)
-      .setPlaceholder('Pilih Mode Devil Langkah Ini')
-      .addOptions([
-        { label: 'Jalan Normal', description: 'Berpindah biasa tanpa eliminasi', value: 'none', default: draft.devilMode === 'none' },
-        { label: 'Sergap Ruangan (Ambush)', description: 'Bunuh jika berakhir bersama tepat 1 Manusia (tidak buang kuota bila gagal)', value: 'ambush', default: draft.devilMode === 'ambush' },
-        { label: 'Buru Target (Stalk)', description: 'Kejar BFS ke ruangan tujuan target langkah ini', value: 'stalk', default: draft.devilMode === 'stalk' }
-      ]);
-    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(modeMenu));
-
-    if (draft.devilMode === 'stalk') {
-      const goodTargets = alive.filter((p) => p.faction === 'GOOD');
-      if (goodTargets.length > 0) {
-        const targetMenu = new StringSelectMenuBuilder()
-          .setCustomId(CUSTOM_IDS.DEVIL_TARGET_SELECT)
-          .setPlaceholder('Pilih Target Buru')
-          .addOptions(
-            goodTargets.slice(0, 25).map((t) => ({
-              label: t.displayName,
-              value: t.id,
-              default: draft.devilTargetId === t.id
-            }))
-          );
-        components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(targetMenu));
-      }
-    }
-
-    // Blackout switch target selector for Devil (ext_warehouse / ext_sunroom)
-    const selectableRooms = getSelectableNodes(controller.map).slice(0, 25);
-    const blackoutMenu = new StringSelectMenuBuilder()
-      .setCustomId(CUSTOM_IDS.GIMMICK_ROOM_SELECT)
-      .setPlaceholder('Target Saklar Blackout (jika masuk Gudang Luar / Sunroom)')
-      .addOptions(
-        selectableRooms.map((r) => ({
-          label: r.name,
-          value: r.id,
-          default: draft.gimmickTargetRoomId === r.id
-        }))
-      );
-    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(blackoutMenu));
-
-    components.push(
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder()
-          .setCustomId(CUSTOM_IDS.DEVIL_IGNORE_CORPSE_TOGGLE)
-          .setLabel(draft.ignoreCorpse ? '✅ Abaikan Mayat: ON' : '🙈 Abaikan Mayat: OFF')
-          .setStyle(draft.ignoreCorpse ? ButtonStyle.Success : ButtonStyle.Secondary)
-      )
-    );
-  } else {
-    // Good player panel: Task status + current room gimmick + vote-box target selector
-    if (task) {
-      const taskRoom = nodeMap.get(task.roomId)?.name ?? task.roomId;
-      const riskLabel = task.risk === 'high' ? '⚠️ RISIKO TINGGI (Terbaca Radar Devil)' : 'Normal';
-      lines.push(
-        `🔧 **Tugas Siklus Ini:** **${task.taskTitle}** di **${taskRoom}** [${riskLabel}]`,
-        `Status: ${task.completed ? `✅ Selesai (${task.rewardClue ?? ''})` : '⏳ Belum dikerjakan — otomatis selesai saat kamu mengakhiri langkah di ruangan itu.'}`
-      );
-    } else {
-      lines.push('🔧 **Tugas Siklus Ini:** Tidak ada tugas khusus (bebas berpatroli atau cek gimmick).');
-    }
-
-    const activeGimmick = getRoomGimmick(player.currentRoom);
-    if (activeGimmick) {
-      lines.push(`✨ **Gimmick Ruangan Ini (${activeGimmick.name}):** ${activeGimmick.shortDesc}`);
-    }
-
-    const otherPlayers = alive.filter((p) => p.id !== playerId);
-    if (otherPlayers.length > 0) {
-      const targetMenu = new StringSelectMenuBuilder()
-        .setCustomId(CUSTOM_IDS.GIMMICK_PLAYER_SELECT)
-        .setPlaceholder('Target Kotak Suara (jika berakhir di Ruang Sidang)')
-        .addOptions(
-          otherPlayers.slice(0, 25).map((p) => ({
-            label: p.displayName,
-            description: 'Cek pilihan voting anonim pemain ini di rapat terakhir',
-            value: p.id,
-            default: draft.gimmickTargetPlayerId === p.id
-          }))
-        );
-      components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(targetMenu));
+      const mateKill = mateDraft?.killTargetId ? ' [KILL]' : '';
+      lines.push(`🤝 **${mate.displayName}** (di ${mateRoom}) → **${mateDest}**${mateKill}`);
     }
   }
 
+  const components: Array<ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>> = [];
+  const killTargets = getKillableGoodTargetsInRoom(state, controller.map, playerId, isPreReturnPause);
+
+  // Row 1: Quick buttons (Bunuh if solo target, Batalkan Kill if armed, Abaikan Mayat)
+  const btnRow = new ActionRowBuilder<ButtonBuilder>();
+  if (killTargets.length === 1) {
+    btnRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(CUSTOM_IDS.DEVIL_KILL_BTN)
+        .setLabel(`🗡️ Bunuh ${killTargets[0]!.displayName}`)
+        .setStyle(ButtonStyle.Danger)
+    );
+  }
+  if (armedKillName) {
+    btnRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(CUSTOM_IDS.DEVIL_CLEAR_KILL)
+        .setLabel('Batalkan Kill')
+        .setStyle(ButtonStyle.Secondary)
+    );
+  }
+  if (!isPreReturnPause) {
+    btnRow.addComponents(
+      new ButtonBuilder()
+        .setCustomId(CUSTOM_IDS.DEVIL_IGNORE_CORPSE_TOGGLE)
+        .setLabel(draft.ignoreCorpse ? '✅ Abaikan Mayat: ON' : '🙈 Abaikan Mayat: OFF')
+        .setStyle(draft.ignoreCorpse ? ButtonStyle.Success : ButtonStyle.Secondary)
+    );
+  }
+  if (btnRow.components.length > 0) components.push(btnRow);
+
+  // Row 2: Dropdown kill target if >=2 Good players in room
+  if (killTargets.length >= 2) {
+    components.push(
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(CUSTOM_IDS.DEVIL_KILL_SELECT)
+          .setPlaceholder('Pilih target kill di ruangan ini (ada saksi!)')
+          .addOptions(
+            killTargets.slice(0, 25).map((t) => ({
+              label: `Bunuh ${t.displayName}`,
+              description: 'Otomatis memicu alarm saksi di ruangan ini',
+              value: t.id,
+              default: armedKillId === t.id
+            }))
+          )
+      )
+    );
+  }
+
+  // Row 3: 1-step pure-movement Stalk dropdown (active from Step 1; no auto-kill)
+  if (state.phase === 'ROAMING_STEP' && !state.devilStalkBlockedNextStep) {
+    const stalkTargets = alive.filter((p) => p.id !== playerId);
+    if (stalkTargets.length > 0) {
+      components.push(
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(CUSTOM_IDS.DEVIL_STALK_SELECT)
+            .setPlaceholder('👣 Buntuti Target (1 langkah — ikut pindah tanpa bunuh)')
+            .addOptions(
+              stalkTargets.slice(0, 25).map((t) => ({
+                label: t.displayName,
+                description: 'Ikut menuju ruangan pilihan target langkah ini',
+                value: t.id,
+                default: draft.stalkTargetId === t.id
+              }))
+            )
+        )
+      );
+    }
+  }
+
+  // Row 4: Blackout target room selector when entering breaker rooms
+  if (!isPreReturnPause && state.phase === 'ROAMING_STEP') {
+    const selectableRooms = getSelectableNodes(controller.map).slice(0, 25);
+    components.push(
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(CUSTOM_IDS.GIMMICK_ROOM_SELECT)
+          .setPlaceholder('Target Saklar Blackout (jika masuk Gudang Luar / Sunroom)')
+          .addOptions(
+            selectableRooms.map((r) => ({
+              label: r.name,
+              value: r.id,
+              default: draft.gimmickTargetRoomId === r.id
+            }))
+          )
+      )
+    );
+  }
+
   const embed = new EmbedBuilder()
-    .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x5c4b3b)
-    .setTitle(
-      player.faction === 'EVIL'
-        ? `🩸 Aksi Khusus Devil — Siklus ${state.cycle} · Langkah ${state.step}`
-        : `⚡ Aksi Khusus & Tugas — Siklus ${state.cycle} · Langkah ${state.step}`
-    )
+    .setColor(0x8b1e24)
+    .setTitle(`🩸 Aksi Devil — Siklus ${state.cycle} · Langkah ${state.step}`)
     .setDescription(lines.join('\n'));
 
   return { embeds: [embed], components };
@@ -669,11 +832,27 @@ export async function handleButtonInteraction(
     return;
   }
 
-  // Ephemeral Special Action Panel (Devil dual-mode / Good task & gimmick target)
+  // Dedicated Devil Action Panel (rejects non-Devil ephemerally without leaking identity)
   if (id === CUSTOM_IDS.SPECIAL_ACTION) {
-    if (session.state.phase !== 'ROAMING_STEP' && session.state.phase !== 'BRIEFING_MEETING') {
+    const isPreReturnPause =
+      session.state.phase === 'ROAMING_PAUSE' &&
+      session.state.step >= session.state.config.roamingStepsPerCycle &&
+      (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+    if (
+      session.state.phase !== 'ROAMING_STEP' &&
+      session.state.phase !== 'BRIEFING_MEETING' &&
+      !isPreReturnPause
+    ) {
       await interaction.reply({
-        content: 'Aksi Khusus hanya tersedia saat Briefing atau langkah Roaming.',
+        content: 'Aksi Devil hanya tersedia saat Briefing, langkah Roaming, atau jeda kembali ke sidang.',
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+    const actor = session.state.players[interaction.user.id];
+    if (!actor || !actor.alive || actor.spectator || actor.faction !== 'EVIL') {
+      await interaction.reply({
+        content: '🔒 Tombol **Aksi Devil** hanya untuk Devil. Gunakan dropdown ruangan & tombol **🗺️ Buka Peta**.',
         flags: MessageFlags.Ephemeral
       });
       return;
@@ -681,14 +860,102 @@ export async function handleButtonInteraction(
     const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
     if (!draft) {
       await interaction.reply({
-        content: 'Kamu tidak bisa memakai Aksi Khusus (Penonton atau sudah gugur).',
+        content: 'Tidak dapat membuka Aksi Devil saat ini.',
         flags: MessageFlags.Ephemeral
       });
       return;
     }
     controller.registerPanelEphemeral(guild.id, interaction.user.id, interaction);
-    const panel = buildSpecialActionPanel(controller, session, interaction.user.id, draft);
+    const panel = buildDevilActionPanel(controller, session, interaction.user.id, draft);
     await interaction.reply({ ...panel, flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  if (id === CUSTOM_IDS.DEVIL_KILL_BTN || id === CUSTOM_IDS.DEVIL_CLEAR_KILL) {
+    const isPreReturnPause =
+      session.state.phase === 'ROAMING_PAUSE' &&
+      session.state.step >= session.state.config.roamingStepsPerCycle &&
+      (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+    if (session.transitioning || (session.state.phase !== 'ROAMING_STEP' && !isPreReturnPause)) {
+      await interaction.reply({
+        content: '⚠️ Jendela kill sudah tertutup.',
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+    const targetId =
+      id === CUSTOM_IDS.DEVIL_CLEAR_KILL
+        ? undefined
+        : getKillableGoodTargetsInRoom(
+            session.state,
+            controller.map,
+            interaction.user.id,
+            isPreReturnPause
+          )[0]?.id;
+    const ok = await controller.setDevilKillTarget(guild, interaction.user.id, targetId);
+    if (!ok) {
+      await interaction.reply({
+        content: '⚠️ Tidak dapat mengunci target kill saat ini.',
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
+    const msgTitle = interaction.message?.embeds?.[0]?.title ?? '';
+    if (msgTitle.startsWith('🗺️')) {
+      const targetName = targetId ? (session.state.players[targetId]?.displayName ?? targetId) : null;
+      await interaction.deferUpdate();
+      await interaction.followUp({
+        content: targetName
+          ? `🗡️ **Kill terkunci:** **${targetName}** akan dibunuh sebelum perpindahan langkah dimulai!`
+          : '↩️ Target kill dibatalkan.',
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
+    const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
+    if (!draft) {
+      await interaction.deferUpdate();
+      return;
+    }
+    if (msgTitle.startsWith('🔒')) {
+      await interaction.update(
+        buildStepConfirmationPayload(controller, session, interaction.user.id, draft.destinationRoomId)
+      );
+      return;
+    }
+    await interaction.update(buildDevilActionPanel(controller, session, interaction.user.id, draft));
+    return;
+  }
+
+  if (id === CUSTOM_IDS.STEP_IGNORE_CORPSE) {
+    if (session.transitioning || session.state.phase !== 'ROAMING_STEP') {
+      await interaction.update({ content: '⚠️ Langkah sudah selesai.', embeds: [], components: [] });
+      return;
+    }
+    const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
+    if (!draft) {
+      await interaction.update({ content: '⚠️ Sesi tidak aktif.', embeds: [], components: [] });
+      return;
+    }
+    draft.ignoreCorpse = !draft.ignoreCorpse;
+    session.state = submitStepIntent(
+      session.state,
+      {
+        playerId: interaction.user.id,
+        destinationRoomId: draft.destinationRoomId,
+        killTargetId: draft.killTargetId,
+        stalkTargetId: draft.stalkTargetId,
+        ignoreCorpse: draft.ignoreCorpse,
+        gimmickTargetPlayerId: draft.gimmickTargetPlayerId,
+        gimmickTargetRoomId: draft.gimmickTargetRoomId
+      },
+      controller.map
+    );
+    await interaction.update(
+      buildStepConfirmationPayload(controller, session, interaction.user.id, draft.destinationRoomId)
+    );
     return;
   }
 
@@ -709,8 +976,8 @@ export async function handleButtonInteraction(
         {
           playerId: interaction.user.id,
           destinationRoomId: draft.destinationRoomId,
-          devilMode: draft.devilMode,
-          devilTargetId: draft.devilTargetId,
+          killTargetId: draft.killTargetId,
+          stalkTargetId: draft.stalkTargetId,
           ignoreCorpse: draft.ignoreCorpse,
           gimmickTargetPlayerId: draft.gimmickTargetPlayerId,
           gimmickTargetRoomId: draft.gimmickTargetRoomId
@@ -718,8 +985,7 @@ export async function handleButtonInteraction(
         controller.map
       );
     }
-    const panel = buildSpecialActionPanel(controller, session, interaction.user.id, draft);
-    await interaction.update(panel);
+    await interaction.update(buildDevilActionPanel(controller, session, interaction.user.id, draft));
     return;
   }
 
@@ -793,10 +1059,8 @@ export async function handleSelectMenuInteraction(
       // resolveCurrentStep() already replaced this exact ephemeral with the personal map & log!
       return;
     }
-    const nodeMap = getNodeMap(controller.map);
-    const destLabel = value === 'STAY' ? 'Diam di Tempat' : (nodeMap.get(value)?.name ?? value);
     await interaction.editReply(
-      `⏳ Pilihan **Langkah ${session.state.step}** terkunci (rahasia): **${destLabel}**. Hasil & peta jejakmu akan muncul otomatis di pesan ini begitu langkah selesai.`
+      buildStepConfirmationPayload(controller, session, interaction.user.id, value)
     );
     return;
   }
@@ -927,47 +1191,126 @@ export async function handleSelectMenuInteraction(
     return;
   }
 
-  // Ephemeral Special Action select menus
-  if (
-    session.transitioning ||
-    (session.state.phase !== 'ROAMING_STEP' && session.state.phase !== 'BRIEFING_MEETING')
-  ) {
-    await interaction.update({ content: '⚠️ Fase sudah berganti.', embeds: [], components: [] });
+  if (id === CUSTOM_IDS.DEVIL_KILL_SELECT) {
+    const isPreReturnPause =
+      session.state.phase === 'ROAMING_PAUSE' &&
+      session.state.step >= session.state.config.roamingStepsPerCycle &&
+      (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+    if (session.transitioning || (session.state.phase !== 'ROAMING_STEP' && !isPreReturnPause)) {
+      await interaction.reply({ content: '⚠️ Jendela kill sudah tertutup.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const ok = await controller.setDevilKillTarget(guild, interaction.user.id, value);
+    if (!ok) {
+      await interaction.reply({ content: '⚠️ Target kill tidak valid.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const targetName = session.state.players[value]?.displayName ?? value;
+    const msgTitle = interaction.message?.embeds?.[0]?.title ?? '';
+    if (msgTitle.startsWith('🗺️')) {
+      await interaction.deferUpdate();
+      await interaction.followUp({
+        content: `🗡️ **Kill terkunci:** **${targetName}** akan dibunuh sebelum perpindahan langkah dimulai! *(Perhatian: ada saksi di ruangan ini)*`,
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+    const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
+    if (!draft) {
+      await interaction.deferUpdate();
+      return;
+    }
+    if (msgTitle.startsWith('🔒')) {
+      await interaction.update(
+        buildStepConfirmationPayload(controller, session, interaction.user.id, draft.destinationRoomId)
+      );
+      return;
+    }
+    await interaction.update(buildDevilActionPanel(controller, session, interaction.user.id, draft));
     return;
   }
 
-  const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
-  if (!draft) {
-    await interaction.update({ content: '⚠️ Tidak dapat mengubah aksi.', embeds: [], components: [] });
+  if (id === CUSTOM_IDS.DEVIL_STALK_SELECT) {
+    if (session.transitioning || session.state.phase !== 'ROAMING_STEP') {
+      await interaction.update({ content: '⚠️ Langkah sudah selesai.', embeds: [], components: [] });
+      return;
+    }
+    await interaction.deferUpdate();
+    const res = await controller.submitDevilStalkChoice(guild, interaction.user.id, value, interaction);
+    if (!res.ok) {
+      await interaction.editReply({ content: '⚠️ Gagal mengunci Buntuti.', embeds: [], components: [] });
+      return;
+    }
+    if (res.stepResolved) {
+      return;
+    }
+    const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
+    if (draft) {
+      await interaction.editReply(buildDevilActionPanel(controller, session, interaction.user.id, draft));
+    }
     return;
   }
 
-  if (id === CUSTOM_IDS.DEVIL_MODE_SELECT) {
-    draft.devilMode = value as DevilActionMode;
-  } else if (id === CUSTOM_IDS.DEVIL_TARGET_SELECT) {
-    draft.devilTargetId = value;
-  } else if (id === CUSTOM_IDS.GIMMICK_PLAYER_SELECT) {
-    draft.gimmickTargetPlayerId = value;
-  } else if (id === CUSTOM_IDS.GIMMICK_ROOM_SELECT) {
-    draft.gimmickTargetRoomId = value;
-  }
+  if (id === CUSTOM_IDS.STEP_GIMMICK_PLAYER || id === CUSTOM_IDS.STEP_GIMMICK_ROOM) {
+    if (session.transitioning || session.state.phase !== 'ROAMING_STEP') {
+      await interaction.update({ content: '⚠️ Langkah sudah selesai.', embeds: [], components: [] });
+      return;
+    }
+    const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
+    if (!draft) {
+      await interaction.update({ content: '⚠️ Sesi tidak aktif.', embeds: [], components: [] });
+      return;
+    }
+    if (id === CUSTOM_IDS.STEP_GIMMICK_PLAYER) draft.gimmickTargetPlayerId = value;
+    else if (id === CUSTOM_IDS.STEP_GIMMICK_ROOM) draft.gimmickTargetRoomId = value;
 
-  if (session.state.phase === 'ROAMING_STEP' && session.state.stepIntents[interaction.user.id]) {
     session.state = submitStepIntent(
       session.state,
       {
         playerId: interaction.user.id,
         destinationRoomId: draft.destinationRoomId,
-        devilMode: draft.devilMode,
-        devilTargetId: draft.devilTargetId,
+        killTargetId: draft.killTargetId,
+        stalkTargetId: draft.stalkTargetId,
         ignoreCorpse: draft.ignoreCorpse,
         gimmickTargetPlayerId: draft.gimmickTargetPlayerId,
         gimmickTargetRoomId: draft.gimmickTargetRoomId
       },
       controller.map
     );
+    await interaction.update(
+      buildStepConfirmationPayload(controller, session, interaction.user.id, draft.destinationRoomId)
+    );
+    return;
   }
 
-  const panel = buildSpecialActionPanel(controller, session, interaction.user.id, draft);
-  await interaction.update(panel);
+  // Devil panel Blackout room select
+  if (id === CUSTOM_IDS.GIMMICK_ROOM_SELECT) {
+    if (session.transitioning || (session.state.phase !== 'ROAMING_STEP' && session.state.phase !== 'BRIEFING_MEETING')) {
+      await interaction.update({ content: '⚠️ Fase sudah berganti.', embeds: [], components: [] });
+      return;
+    }
+    const draft = controller.getOrCreateDraft(guild.id, interaction.user.id);
+    if (!draft) {
+      await interaction.update({ content: '⚠️ Tidak dapat mengubah aksi.', embeds: [], components: [] });
+      return;
+    }
+    draft.gimmickTargetRoomId = value;
+    if (session.state.phase === 'ROAMING_STEP' && session.state.stepIntents[interaction.user.id]) {
+      session.state = submitStepIntent(
+        session.state,
+        {
+          playerId: interaction.user.id,
+          destinationRoomId: draft.destinationRoomId,
+          killTargetId: draft.killTargetId,
+          stalkTargetId: draft.stalkTargetId,
+          ignoreCorpse: draft.ignoreCorpse,
+          gimmickTargetPlayerId: draft.gimmickTargetPlayerId,
+          gimmickTargetRoomId: draft.gimmickTargetRoomId
+        },
+        controller.map
+      );
+    }
+    await interaction.update(buildDevilActionPanel(controller, session, interaction.user.id, draft));
+    return;
+  }
 }

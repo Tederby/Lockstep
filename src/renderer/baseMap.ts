@@ -36,16 +36,19 @@ export interface BaseMapOptions {
   baseMapPath?: string;
 }
 
-const floorImageMemo = new Map<string, Image>();
+const floorImageMemo = new Map<string, Promise<Image | null>>();
 
-async function loadCachedImage(filePath: string): Promise<Image | null> {
+function loadCachedImage(filePath: string): Promise<Image | null> {
   const abs = resolve(process.cwd(), filePath);
   const existing = floorImageMemo.get(abs);
   if (existing) return existing;
-  if (!existsSync(abs)) return null;
-  const img = await loadImage(abs);
-  floorImageMemo.set(abs, img);
-  return img;
+  if (!existsSync(abs)) return Promise.resolve(null);
+  const promise = loadImage(abs).catch(() => {
+    floorImageMemo.delete(abs);
+    return null;
+  });
+  floorImageMemo.set(abs, promise);
+  return promise;
 }
 
 /**

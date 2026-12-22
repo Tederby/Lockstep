@@ -75,7 +75,7 @@ function runCohort(playerCount: number, devilCount: number, cycles: number, seed
     const goodDoorThisCycle = new Map<string, number>();
     const goodWallThisCycle = new Map<string, number>();
 
-    for (let step = 1; step <= stepsPerCycle; step++) {
+    const pickIntents = (step: number, forForcedReturn: boolean): Record<string, StepIntent> => {
       const aliveIds = playerOrder.filter((id) => players[id]!.alive);
       const aliveGoods = aliveIds.filter((id) => players[id]!.faction === 'GOOD');
       const highRiskRooms = Object.values(tasks)
@@ -87,52 +87,64 @@ function runCohort(playerCount: number, devilCount: number, cycles: number, seed
         const p = players[pid]!;
         if (p.faction === 'GOOD') {
           const myTask = tasks[pid];
-          const dest =
-            myTask && !myTask.completed && rng.next() < 0.7
+          const dest = forForcedReturn
+            ? map.hubNodeId
+            : myTask && !myTask.completed && rng.next() < 0.7
               ? myTask.roomId
               : rng.pick(selectableIds);
           intents[pid] = { playerId: pid, destinationRoomId: dest };
         } else {
-          if (!cycleKillUsed && step === 1) {
-            if (highRiskRooms.length > 0 && rng.next() < 0.5) {
-              intents[pid] = {
-                playerId: pid,
-                destinationRoomId: rng.pick(highRiskRooms),
-                devilMode: 'ambush'
-              };
-            } else {
-              intents[pid] = {
-                playerId: pid,
-                destinationRoomId: rng.pick(selectableIds),
-                devilMode: 'none'
-              };
-            }
-          } else if (!cycleKillUsed && highRiskRooms.length > 0 && rng.next() < 0.55) {
-            intents[pid] = {
-              playerId: pid,
-              destinationRoomId: rng.pick(highRiskRooms),
-              devilMode: 'ambush'
-            };
-          } else if (!cycleKillUsed && step >= 2 && aliveGoods.length > 0) {
-            intents[pid] = {
-              playerId: pid,
-              destinationRoomId: rng.pick(selectableIds),
-              devilMode: 'stalk',
-              devilTargetId: rng.pick(aliveGoods)
-            };
-          } else {
-            intents[pid] = {
-              playerId: pid,
-              destinationRoomId: rng.pick(selectableIds),
-              devilMode: 'none'
-            };
+          const room = p.currentRoom;
+          const canKillHere =
+            !cycleKillUsed &&
+            room !== 'f1_infirmary' &&
+            (forForcedReturn || step > 1 || room !== map.hubNodeId);
+          const sameRoomGoods = canKillHere
+            ? aliveGoods.filter((gId) => players[gId]!.currentRoom === room)
+            : [];
+
+          let killTargetId: string | undefined;
+          if (sameRoomGoods.length === 1 && rng.next() < 0.9) {
+            killTargetId = sameRoomGoods[0]!;
+          } else if (sameRoomGoods.length >= 2 && rng.next() < 0.2) {
+            killTargetId = rng.pick(sameRoomGoods);
           }
+
+          let stalkTargetId: string | undefined;
+          let dest = forForcedReturn ? map.hubNodeId : rng.pick(selectableIds);
+
+          if (!forForcedReturn && !cycleKillUsed && !killTargetId) {
+            if (!devilStalkBlocked && aliveGoods.length > 0 && rng.next() < 0.5) {
+              stalkTargetId = rng.pick(aliveGoods);
+            } else if (highRiskRooms.length > 0 && rng.next() < 0.65) {
+              dest = rng.pick(highRiskRooms);
+            } else if (prevSolo.length > 0 && rng.next() < 0.5) {
+              dest = rng.pick(prevSolo);
+            }
+          }
+
+          intents[pid] = {
+            playerId: pid,
+            destinationRoomId: dest,
+            ...(killTargetId ? { killTargetId } : {}),
+            ...(stalkTargetId ? { stalkTargetId } : {})
+          };
         }
       }
+      return intents;
+    };
+
+    const totalPhases = stepsPerCycle + 1; // n roaming steps + 1 forced return (pre-return kill window)
+    for (let phaseIdx = 1; phaseIdx <= totalPhases; phaseIdx++) {
+      const isForcedReturn = phaseIdx === totalPhases;
+      const step = isForcedReturn ? stepsPerCycle : phaseIdx;
+      const aliveIds = playerOrder.filter((id) => players[id]!.alive);
+      const intents = pickIntents(step, isForcedReturn);
 
       const res = simulateRoamingStep({
         cycle: 1,
         step,
+        isForcedReturn,
         map,
         players,
         playerOrder,
@@ -171,7 +183,7 @@ function runCohort(playerCount: number, devilCount: number, cycles: number, seed
       for (const pid of aliveIds) {
         if (!players[pid]!.alive) continue;
         players[pid]!.currentRoom = res.pathsByPlayer[pid]!.endRoomId;
-        if (players[pid]!.faction === 'EVIL') {
+        if (!isForcedReturn && players[pid]!.faction === 'EVIL') {
           devilHistory.push({ cycle: 1, step, roomId: players[pid]!.currentRoom, devilId: pid });
         }
       }
@@ -180,29 +192,31 @@ function runCohort(playerCount: number, devilCount: number, cycles: number, seed
         if (tasks[comp.playerId]) tasks[comp.playerId]!.completed = true;
       }
 
-      for (const [pid, gIntel] of Object.entries(res.goodIntelByPlayer)) {
-        totalGoodPlayerSteps += 1;
-        goodExplicitThisCycle.set(
-          pid,
-          (goodExplicitThisCycle.get(pid) ?? 0) +
-            gIntel.sightings.filter((s) => s.clueTier === 'explicit').length
-        );
-        goodDoorThisCycle.set(
-          pid,
-          (goodDoorThisCycle.get(pid) ?? 0) +
-            gIntel.sightings.filter((s) => s.clueTier === 'implicit_count').length
-        );
-        goodWallThisCycle.set(
-          pid,
-          (goodWallThisCycle.get(pid) ?? 0) +
-            gIntel.sightings.filter((s) => s.clueTier === 'implicit_presence').length
-        );
-      }
+      if (!isForcedReturn) {
+        for (const [pid, gIntel] of Object.entries(res.goodIntelByPlayer)) {
+          totalGoodPlayerSteps += 1;
+          goodExplicitThisCycle.set(
+            pid,
+            (goodExplicitThisCycle.get(pid) ?? 0) +
+              gIntel.sightings.filter((s) => s.clueTier === 'explicit').length
+          );
+          goodDoorThisCycle.set(
+            pid,
+            (goodDoorThisCycle.get(pid) ?? 0) +
+              gIntel.sightings.filter((s) => s.clueTier === 'implicit_count').length
+          );
+          goodWallThisCycle.set(
+            pid,
+            (goodWallThisCycle.get(pid) ?? 0) +
+              gIntel.sightings.filter((s) => s.clueTier === 'implicit_presence').length
+          );
+        }
 
-      const devilIntels = Object.values(res.devilIntelByPlayer);
-      if (devilIntels.length > 0) {
-        totalSafeAlibiSum += devilIntels[0]!.safeAlibiZones.emptyNodeIds.length;
-        totalStepsCounted += 1;
+        const devilIntels = Object.values(res.devilIntelByPlayer);
+        if (devilIntels.length > 0) {
+          totalSafeAlibiSum += devilIntels[0]!.safeAlibiZones.emptyNodeIds.length;
+          totalStepsCounted += 1;
+        }
       }
     }
 
@@ -240,7 +254,7 @@ function main(): void {
     runCohort(10, 2, cycles, 202613)
   ];
 
-  console.log(`\nLockstep v2 Multi-Step Roaming Balance Telemetry (${cycles} cycles × 3 steps/cohort)\n`);
+  console.log(`\nLockstep v2 Tick-0 Kill + 1-Step Stalk Balance Telemetry (${cycles} cycles × 3+1 steps/cohort)\n`);
   console.log(
     '| Players (Devil) | Explicit/Step | Explicit/Cycle | Door-Count/Cycle | Wall-Audio/Cycle | Killer Seen (Kill-Step) | Kill Success | Safe Alibi/Step |'
   );

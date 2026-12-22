@@ -72,9 +72,9 @@ describe('Pure Heuristic Bot AI, roleOverrides & Human Host Priority', () => {
     expect(intentsA).toEqual(intentsB);
     expect(intentsA['h1']).toBeUndefined();
 
-    // Devil bot never stalks on Step 1
+    // Devil bot never arms kill inside Step-1 hub gathering
     const devilBot = Object.values(state.players).find((p) => p.isBotAi && p.faction === 'EVIL')!;
-    expect(intentsA[devilBot.id]?.devilMode).not.toBe('stalk');
+    expect(intentsA[devilBot.id]?.killTargetId).toBeUndefined();
 
     // Step 1: Good bots prioritize assigned task across many seeds
     let taskTargeted = 0;
@@ -95,12 +95,11 @@ describe('Pure Heuristic Bot AI, roleOverrides & Human Host Priority', () => {
     expect(totalTaskedChecks).toBeGreaterThan(0);
     expect(taskTargeted / totalTaskedChecks).toBeGreaterThan(0.5);
 
-    // Step 2+: Devil bot can choose stalk when kill quota unused & unblocked
-    const step2 = { ...state, step: 2 };
+    // Devil bot can choose pure-movement stalkTargetId right from Step 1!
     let sawStalk = false;
     for (let s = 1; s <= 40; s++) {
-      const gen = generateBotStepIntents(step2, map, createSeededRng(s * 31));
-      if (gen[devilBot.id]?.devilMode === 'stalk') {
+      const gen = generateBotStepIntents(state, map, createSeededRng(s * 31));
+      if (gen[devilBot.id]?.stalkTargetId) {
         sawStalk = true;
         break;
       }

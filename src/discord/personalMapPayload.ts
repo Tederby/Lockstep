@@ -1,18 +1,50 @@
-import { AttachmentBuilder, EmbedBuilder } from 'discord.js';
-import { canViewSpectatorMap, getAlivePlayers } from '../engine/gameState.js';
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  StringSelectMenuBuilder
+} from 'discord.js';
+import {
+  canViewSpectatorMap,
+  getAlivePlayers,
+  getKillableGoodTargetsInRoom
+} from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
-import type { MapDefinition } from '../engine/types.js';
+import type { AbortedKill, MapDefinition } from '../engine/types.js';
+import { CUSTOM_IDS } from './dashboardManager.js';
 import type { GuildSession } from './gameController.js';
 
 export interface PersonalMapPayload {
   content?: string;
   embeds?: EmbedBuilder[];
   files: AttachmentBuilder[];
+  components?: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>>;
+}
+
+export function formatAbortedKillReason(reason: AbortedKill['reason']): string {
+  switch (reason) {
+    case 'not_in_same_room':
+      return 'Target tidak berada di ruangan yang sama denganmu';
+    case 'clinic_protected':
+      return 'Target terlindungi di Klinik (zona aman)';
+    case 'hub_step1_protected':
+      return 'Belum boleh membunuh di Ruang Sidang pada Langkah 1';
+    case 'stalk_blocked':
+      return 'Buntuti diblokir oleh Tugas Risiko Tinggi yang baru selesai';
+    case 'quota_used':
+      return 'Kuota 1 eliminasi siklus ini sudah terpakai';
+    case 'invalid_target':
+      return 'Target sudah tidak valid / gugur';
+  }
 }
 
 /**
  * Builds the ephemeral personal / spectator map payload strictly from pre-rendered
  * RAM buffers inside `session.renderCache` (zero on-demand rendering).
+ * Supports Step-0 initial maps (Task room for Good, Radar Tugas Tinggi for Devil)
+ * and attaches direct `🗡️ Bunuh` button/dropdown below the Devil map when eligible.
  */
 export function buildPersonalMapPayload(
   map: MapDefinition,
@@ -20,12 +52,87 @@ export function buildPersonalMapPayload(
   userId: string
 ): PersonalMapPayload | null {
   const sim = session.state.lastStepResult;
-  if (!sim) return null;
-
   const player = session.state.players[userId];
   const nodeMap = getNodeMap(map);
   const ext = session.renderCache.getFormat();
 
+  // Case 0: Step-0 Initial Map (during BRIEFING_MEETING or before Step 1 resolves)
+  if (!sim) {
+    const cachedBuf = player && !player.spectator && player.alive
+      ? session.renderCache.getPlayerMap(player.id)
+      : session.renderCache.getPublicMap();
+    if (!cachedBuf) return null;
+
+    if (!player || player.spectator || !player.alive) {
+      const files = [new AttachmentBuilder(cachedBuf, { name: `lockstep-public.${ext}` })];
+      return {
+        content: '👀 Kamu melihat **Denah Publik** awal.',
+        files
+      };
+    }
+
+    const files = [new AttachmentBuilder(cachedBuf, { name: `lockstep-initial.${ext}` })];
+    const lines: string[] = [];
+    if (player.faction === 'EVIL') {
+      const highRiskRooms = Object.values(session.state.cycleTasks)
+        .filter((t) => !t.completed && t.risk === 'high' && session.state.players[t.playerId]?.alive)
+        .map((t) => nodeMap.get(t.roomId)?.name ?? t.roomId);
+      lines.push(
+        highRiskRooms.length > 0
+          ? `📡 **Radar Tugas Tinggi:** ${highRiskRooms.join(', ')}`
+          : '📡 **Radar Tugas Tinggi:** Belum ada tugas risiko tinggi terdeteksi.',
+        '💡 Pilih ruangan di dropdown untuk bergerak, atau tekan **🩸 Aksi Devil** untuk **Buntuti** target (1 langkah) / **Bunuh** saat berada di ruangan yang sama dengan Tahanan.'
+      );
+      const embed = new EmbedBuilder()
+        .setColor(0x8b1e24)
+        .setTitle(`📡 Radar Awal Devil — Siklus ${session.state.cycle}`)
+        .setDescription(lines.join('\n'))
+        .setImage(`attachment://lockstep-initial.${ext}`);
+      return { embeds: [embed], files };
+    }
+
+    const task = session.state.cycleTasks[player.id];
+    if (task && !task.completed) {
+      const rName = nodeMap.get(task.roomId)?.name ?? task.roomId;
+      lines.push(
+        `🔧 **Tugas Siklus Ini:** **${task.taskTitle}** di **${rName}** [${task.risk === 'high' ? 'RISIKO TINGGI — terbaca Radar Devil' : 'Normal'}]`,
+        '*Selesai otomatis begitu kamu mengakhiri langkah di ruangan tersebut.*'
+      );
+    } else {
+      lines.push('🔧 **Tugas Siklus Ini:** Tidak ada tugas khusus — manfaatkan gimmick ruangan atau berpatroli!');
+    }
+    const embed = new EmbedBuilder()
+      .setColor(0x3f6a58)
+      .setTitle(`🗺️ Peta Tugas Awal — Siklus ${session.state.cycle}`)
+      .setDescription(lines.join('\n'))
+      .setImage(`attachment://lockstep-initial.${ext}`);
+    return { embeds: [embed], files };
+  }
+
+  // Case 1: Player was just killed at Tick 0 on this step!
+  const killedNotice = sim.killedNotices[userId];
+  if (killedNotice) {
+    const rName = nodeMap.get(killedNotice.roomId)?.name ?? killedNotice.roomId;
+    const files: AttachmentBuilder[] = [];
+    const showGod = canViewSpectatorMap(session.state, userId);
+    const buf = showGod
+      ? (session.renderCache.getSpectatorMap() ?? session.renderCache.getPublicMap())
+      : session.renderCache.getPublicMap();
+    if (buf) {
+      files.push(new AttachmentBuilder(buf, { name: `lockstep-death.${ext}` }));
+    }
+    const embed = new EmbedBuilder()
+      .setColor(0x8b1e24)
+      .setTitle(`💀 Kamu Gugur — Siklus ${killedNotice.cycle} · Langkah ${killedNotice.step}`)
+      .setDescription(
+        `Kamu dibunuh di **${rName}** sebelum sempat berpindah ruangan!\n` +
+          '*Pilihan langkahmu gagal dijalankan. Sekarang kamu bergabung ke Ruang Arwah dan mic VC di-mute.*'
+      );
+    if (buf) embed.setImage(`attachment://lockstep-death.${ext}`);
+    return { embeds: [embed], files };
+  }
+
+  // Case 2: Dead / Spectator / Unregistered Observer
   if (!player || player.spectator || !player.alive) {
     if (canViewSpectatorMap(session.state, userId)) {
       const specBuf =
@@ -52,8 +159,7 @@ export function buildPersonalMapPayload(
       } else if (sim.abortedKills.length > 0) {
         for (const ak of sim.abortedKills) {
           const kName = session.state.players[ak.killerId]?.displayName ?? ak.killerId;
-          const rName = nodeMap.get(ak.roomId)?.shortLabel ?? ak.roomId;
-          lines.push(`⚠️ **Kill Batal:** ${kName} di **${rName}** (${ak.reason})`);
+          lines.push(`⚠️ **Aksi Batal:** ${kName} — ${formatAbortedKillReason(ak.reason)}`);
         }
       }
 
@@ -105,9 +211,13 @@ export function buildPersonalMapPayload(
     };
   }
 
+  // Case 3: Alive Player Personal Map
   const buf = session.renderCache.getPlayerMap(player.id);
   const files = buf ? [new AttachmentBuilder(buf, { name: `lockstep-personal.${ext}` })] : [];
   const lines: string[] = [];
+  const components: Array<
+    ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>
+  > = [];
   const goodIntel = sim.goodIntelByPlayer[player.id];
   const devilIntel = sim.devilIntelByPlayer[player.id];
 
@@ -115,6 +225,22 @@ export function buildPersonalMapPayload(
     const startName = nodeMap.get(goodIntel.path.startRoomId)?.shortLabel ?? goodIntel.path.startRoomId;
     const endName = nodeMap.get(goodIntel.path.endRoomId)?.shortLabel ?? goodIntel.path.endRoomId;
     lines.push(`🧭 **Jejak Langkah Ini:** ${startName} → ${endName}`);
+
+    // Explicit Murder Witnesses (auto-alarm!)
+    for (const mw of goodIntel.murderWitnesses ?? []) {
+      const rName = nodeMap.get(mw.roomId)?.name ?? mw.roomId;
+      lines.push(
+        `🩸 **SAKSI PEMBUNUHAN:** Kamu melihat **${mw.killerName}** membunuh **${mw.victimName}** di **${rName}**! *(Alarm otomatis berbunyi)*`
+      );
+    }
+
+    // Implicit Murder Screams
+    for (const sc of goodIntel.murderScreams ?? []) {
+      const rName = nodeMap.get(sc.roomId)?.name ?? sc.roomId;
+      lines.push(
+        `😱 **Teriakan Terdengar:** Kamu mendengar teriakan dari arah **${rName}**!`
+      );
+    }
 
     if (goodIntel.sightings.length === 0) {
       lines.push('👁️ **Petunjuk 3 Tingkat:** Tidak melihat atau mendengar siapa pun.');
@@ -151,14 +277,18 @@ export function buildPersonalMapPayload(
 
     if (devilIntel.killSummary) {
       const roomName = nodeMap.get(devilIntel.killSummary.roomId)?.name ?? devilIntel.killSummary.roomId;
-      lines.push(`🗡️ **Eliminasi Sukses (${devilIntel.killSummary.mode}):** **${devilIntel.killSummary.targetName}** di **${roomName}**.`);
+      lines.push(`🗡️ **Eliminasi Sukses:** **${devilIntel.killSummary.targetName}** gugur di **${roomName}**.`);
     } else if (devilIntel.abortedKill) {
-      lines.push(`⚠️ **Aksi Kill Batal (${devilIntel.abortedKill.reason}):** Kuota kill siklus ini masih utuh.`);
+      lines.push(`⚠️ **Aksi Batal:** ${formatAbortedKillReason(devilIntel.abortedKill.reason)}.`);
     }
 
     if (devilIntel.highRiskTaskRoomIds.length > 0) {
       const names = devilIntel.highRiskTaskRoomIds.map((rid) => nodeMap.get(rid)?.shortLabel ?? rid);
       lines.push(`📡 **Radar Tugas Tinggi:** ${names.join(', ')}`);
+    }
+    if (devilIntel.previousStepSoloRooms.length > 0) {
+      const names = devilIntel.previousStepSoloRooms.map((rid) => nodeMap.get(rid)?.shortLabel ?? rid);
+      lines.push(`🎯 **Tahanan Sendirian (Langkah Lalu):** ${names.join(', ')}`);
     }
 
     const expW = devilIntel.witnessAlerts.filter((w) => w.clueTier === 'explicit');
@@ -180,13 +310,61 @@ export function buildPersonalMapPayload(
     if (devilIntel.tkpRevisit) {
       lines.push(`🧪 **Manipulasi TKP:** ${devilIntel.tkpRevisit.summary}`);
     }
+
+    // Direct under-map `🗡️ Bunuh` button/dropdown when Devil shares a room with killable Good player(s)
+    const isPreReturnPause =
+      session.state.phase === 'ROAMING_PAUSE' &&
+      session.state.step >= session.state.config.roamingStepsPerCycle &&
+      (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+    if (session.state.phase === 'ROAMING_STEP' || isPreReturnPause) {
+      const killTargets = getKillableGoodTargetsInRoom(
+        session.state,
+        map,
+        player.id,
+        isPreReturnPause
+      );
+      if (killTargets.length === 1) {
+        const target = killTargets[0]!;
+        lines.push(
+          '',
+          `🗡️ **Kesempatan Kill:** **${target.displayName}** sendirian bersamamu! Tekan tombol di bawah untuk membunuh sebelum melangkah.`
+        );
+        components.push(
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(CUSTOM_IDS.DEVIL_KILL_BTN)
+              .setLabel(`🗡️ Bunuh ${target.displayName}`)
+              .setStyle(ButtonStyle.Danger)
+          )
+        );
+      } else if (killTargets.length >= 2) {
+        lines.push(
+          '',
+          `⚠️ **Kesempatan Kill (Ada Saksi!):** Ada **${killTargets.length} Tahanan** di ruanganmu — membunuh di depan saksi akan memicu alarm otomatis!`
+        );
+        components.push(
+          new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+            new StringSelectMenuBuilder()
+              .setCustomId(CUSTOM_IDS.DEVIL_KILL_SELECT)
+              .setPlaceholder('Pilih target untuk dibunuh di ruangan ini')
+              .addOptions(
+                killTargets.slice(0, 25).map((t) => ({
+                  label: `Bunuh ${t.displayName}`,
+                  description: 'Dieksekusi sebelum langkah berikutnya dimulai',
+                  value: t.id
+                }))
+              )
+          )
+        );
+      }
+    }
   }
 
   const embed = new EmbedBuilder()
     .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x5c4b3b)
-    .setTitle(`🗺️ Jejak & Catatan — Siklus ${sim.cycle} · Langkah ${sim.step}`)
+    .setTitle(`🗺️ Peta & Catatan — Siklus ${sim.cycle} · Langkah ${sim.step}`)
     .setDescription(lines.join('\n'))
     .setImage(`attachment://lockstep-personal.${ext}`);
 
-  return { embeds: [embed], files };
+  return { embeds: [embed], files, ...(components.length > 0 ? { components } : {}) };
 }

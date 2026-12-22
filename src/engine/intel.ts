@@ -8,6 +8,8 @@ import type {
   GoodStepIntel,
   MapDefinition,
   MissingPlayerNotice,
+  MurderScreamNotice,
+  MurderWitnessNotice,
   PersonalSighting,
   PlayerState,
   PlayerTickPath,
@@ -34,6 +36,8 @@ export interface SynthesizeStepIntelInput {
   directionalClues: DirectionalClue[];
   kills: StepKill[];
   abortedKills: AbortedKill[];
+  murderWitnessesByPlayer?: Record<string, MurderWitnessNotice[]>;
+  murderScreamsByPlayer?: Record<string, MurderScreamNotice[]>;
   corpseDiscoveries: CorpseDiscoveryEvent[];
   missingNotices: MissingPlayerNotice[];
   abandonedAnomalies: AbandonedTaskAnomaly[];
@@ -112,6 +116,8 @@ export function synthesizeStepIntel(input: SynthesizeStepIntelInput): Synthesize
     directionalClues,
     kills,
     abortedKills,
+    murderWitnessesByPlayer = {},
+    murderScreamsByPlayer = {},
     corpseDiscoveries,
     missingNotices,
     abandonedAnomalies,
@@ -217,6 +223,8 @@ export function synthesizeStepIntel(input: SynthesizeStepIntelInput): Synthesize
     const sightings = buildPersonalSightings(playerId);
 
     if (player.faction === 'GOOD') {
+      const mWitnesses = murderWitnessesByPlayer[playerId];
+      const mScreams = murderScreamsByPlayer[playerId];
       goodIntelByPlayer[playerId] = {
         playerId,
         cycle,
@@ -224,6 +232,8 @@ export function synthesizeStepIntel(input: SynthesizeStepIntelInput): Synthesize
         isForcedReturn,
         path,
         sightings,
+        ...(mWitnesses && mWitnesses.length > 0 ? { murderWitnesses: mWitnesses } : {}),
+        ...(mScreams && mScreams.length > 0 ? { murderScreams: mScreams } : {}),
         gimmickOutcome: gimmickByPlayer.get(playerId),
         taskCompletion: taskCompByPlayer.get(playerId),
         tkpRevisit: tkpByPlayer.get(playerId),
@@ -232,6 +242,24 @@ export function synthesizeStepIntel(input: SynthesizeStepIntelInput): Synthesize
       };
     } else if (player.faction === 'EVIL') {
       const witnessAlerts: WitnessAlert[] = [];
+
+      // Explicit tick-0 murder witnesses (auto-alarm witnesses who saw this Devil kill)
+      for (const [wPid, notices] of Object.entries(murderWitnessesByPlayer)) {
+        for (const n of notices) {
+          if (n.killerId !== playerId) continue;
+          const wPlayer = players[wPid];
+          if (!wPlayer || !wPlayer.alive || deadThisStep.has(wPid)) continue;
+          witnessAlerts.push({
+            witnessPlayerId: wPlayer.id,
+            witnessDisplayName: wPlayer.displayName,
+            clueTier: 'explicit',
+            source: 'final_room',
+            tick: 0,
+            nodeId: n.roomId,
+            obscuredByBlackout: false
+          });
+        }
+      }
 
       for (const enc of encounters) {
         if (enc.playerAId !== playerId && enc.playerBId !== playerId) continue;

@@ -733,7 +733,8 @@ type LegendItemKind =
   | 'swatch_brass'
   | 'swatch_verdigris'
   | 'swatch_blackout'
-  | 'swatch_tkp';
+  | 'swatch_tkp'
+  | 'swatch_solo';
 
 interface LegendItem {
   kind: LegendItemKind;
@@ -854,7 +855,13 @@ function drawDiegeticLegendBar(ctx: SKRSContext2D, items: readonly LegendItem[])
       ctx.font = 'bold 9px Georgia, "Times New Roman", serif';
       ctx.textAlign = 'center';
       ctx.fillText(item.kind === 'sil_count' ? 'N' : '?', ix, centerY + 0.5);
-    } else if (item.kind === 'swatch_brass' || item.kind === 'swatch_verdigris' || item.kind === 'swatch_blackout' || item.kind === 'swatch_tkp') {
+    } else if (
+      item.kind === 'swatch_brass' ||
+      item.kind === 'swatch_verdigris' ||
+      item.kind === 'swatch_blackout' ||
+      item.kind === 'swatch_tkp' ||
+      item.kind === 'swatch_solo'
+    ) {
       const fill =
         item.kind === 'swatch_brass'
           ? 'rgba(184, 139, 74, 0.55)'
@@ -862,7 +869,9 @@ function drawDiegeticLegendBar(ctx: SKRSContext2D, items: readonly LegendItem[])
             ? 'rgba(63, 106, 88, 0.42)'
             : item.kind === 'swatch_tkp'
               ? 'rgba(158, 42, 43, 0.45)'
-              : 'rgba(42, 35, 29, 0.42)';
+              : item.kind === 'swatch_solo'
+                ? 'rgba(139, 30, 36, 0.16)'
+                : 'rgba(42, 35, 29, 0.42)';
       const stroke =
         item.kind === 'swatch_brass'
           ? INK.brassDark
@@ -870,12 +879,16 @@ function drawDiegeticLegendBar(ctx: SKRSContext2D, items: readonly LegendItem[])
             ? INK.verdigris
             : item.kind === 'swatch_tkp'
               ? INK.waxRed
-              : INK.charcoal;
+              : item.kind === 'swatch_solo'
+                ? INK.crimson
+                : INK.charcoal;
       ctx.fillStyle = fill;
       ctx.strokeStyle = stroke;
       ctx.lineWidth = 1.3;
+      if (item.kind === 'swatch_solo') ctx.setLineDash([3, 2]);
       ctx.fillRect(cursorX + 2, centerY - 6, 16, 12);
       ctx.strokeRect(cursorX + 2, centerY - 6, 16, 12);
+      ctx.setLineDash([]);
       if (item.kind === 'swatch_blackout') {
         ctx.beginPath();
         ctx.moveTo(cursorX + 2, centerY + 6);
@@ -1097,10 +1110,17 @@ export async function renderGoodPersonalMap(
   const cnt = intel.sightings.filter((s) => s.clueTier === 'implicit_count').length;
   const prs = intel.sightings.filter((s) => s.clueTier === 'implicit_presence').length;
 
+  const isInitial = intel.step === 0;
   drawFolioMarginHeader(
     ctx,
-    `Jejak: ${playerLabel} (S${intel.cycle}·L${intel.step})`,
-    `Eksplisit: ${exp} · Pintu: ${cnt} · Dinding: ${prs}`
+    isInitial
+      ? `Peta Tugas: ${playerLabel} (S${intel.cycle})`
+      : `Jejak: ${playerLabel} (S${intel.cycle}·L${intel.step})`,
+    isInitial
+      ? (intel.currentTask && !intel.currentTask.completed
+          ? `Tugas: ${intel.currentTask.taskTitle}`
+          : 'Tidak ada tugas khusus')
+      : `Eksplisit: ${exp} · Pintu: ${cnt} · Dinding: ${prs}`
   );
 
   // Layer 1: Full-room washes
@@ -1130,28 +1150,42 @@ export async function renderGoodPersonalMap(
     }
   }
 
-  // Layer 2: Base stair connectors + player route line
+  // Layer 2: Base stair connectors + player route line (omitted on Step-0 initial overview)
   drawBaseStairLinks(ctx, map);
-  drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.6, placer, false, false);
+  if (!isInitial) {
+    drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.6, placer, false, false);
+  }
 
   // Layer 3: Room Names ABOVE route lines
   drawRoomLabels(ctx, map, placer);
 
   // Layer 4: PFP & Discord names / implicit silhouettes TOPMOST
-  drawSightingsOnFolio(ctx, map, nodeMap, edgeLookup, intel.sightings, placer, options.avatarCache);
+  if (!isInitial) {
+    drawSightingsOnFolio(ctx, map, nodeMap, edgeLookup, intel.sightings, placer, options.avatarCache);
+  }
 
-  drawDiegeticLegendBar(ctx, [
-    { kind: 'start_ring', label: 'Mulai' },
-    { kind: 'end_pin', label: 'Akhir' },
-    { kind: 'route_crimson', label: 'Jejak' },
-    { kind: 'stair_dash', label: 'Tangga' },
-    { kind: 'pfp_red', label: 'Terlihat' },
-    { kind: 'sil_count', label: 'Pintu (Jumlah)' },
-    { kind: 'sil_question', label: 'Dinding' },
-    { kind: 'swatch_brass', label: 'Tugas Tinggi' },
-    { kind: 'swatch_verdigris', label: 'Tugas' },
-    { kind: 'swatch_blackout', label: 'Blackout' }
-  ]);
+  drawDiegeticLegendBar(
+    ctx,
+    isInitial
+      ? [
+          { kind: 'stair_dash', label: 'Tangga' },
+          { kind: 'swatch_brass', label: 'Tugas Tinggi' },
+          { kind: 'swatch_verdigris', label: 'Tugas' },
+          { kind: 'swatch_blackout', label: 'Blackout' }
+        ]
+      : [
+          { kind: 'start_ring', label: 'Mulai' },
+          { kind: 'end_pin', label: 'Akhir' },
+          { kind: 'route_crimson', label: 'Jejak' },
+          { kind: 'stair_dash', label: 'Tangga' },
+          { kind: 'pfp_red', label: 'Terlihat' },
+          { kind: 'sil_count', label: 'Pintu (Jumlah)' },
+          { kind: 'sil_question', label: 'Dinding' },
+          { kind: 'swatch_brass', label: 'Tugas Tinggi' },
+          { kind: 'swatch_verdigris', label: 'Tugas' },
+          { kind: 'swatch_blackout', label: 'Blackout' }
+        ]
+  );
 
   return encodeCanvas(canvas, options.format ?? 'webp');
 }
@@ -1174,25 +1208,46 @@ export async function renderEvilTacticalMap(
   const expW = intel.witnessAlerts.filter((w) => w.clueTier === 'explicit').length;
   const impW = intel.witnessAlerts.filter((w) => w.clueTier !== 'explicit').length;
 
+  const isInitial = intel.step === 0;
   drawFolioMarginHeader(
     ctx,
-    `Peta Taktis Devil: ${playerLabel} (S${intel.cycle}·L${intel.step})`,
-    `Saksi Eksplisit: ${expW} · Implisit: ${impW}`
+    isInitial
+      ? `Radar Awal Devil: ${playerLabel} (S${intel.cycle})`
+      : `Peta Taktis Devil: ${playerLabel} (S${intel.cycle}·L${intel.step})`,
+    isInitial
+      ? `Tugas Tinggi Terdeteksi: ${intel.highRiskTaskRoomIds.length}`
+      : `Saksi Eksplisit: ${expW} · Implisit: ${impW}`
   );
 
   // Layer 1: Full-room washes
   const highRiskSet = new Set(intel.highRiskTaskRoomIds);
 
-  for (const roomId of intel.safeAlibiZones.emptyNodeIds) {
-    if (highRiskSet.has(roomId)) continue;
-    const node = nodeMap.get(roomId);
-    if (!node) continue;
-    drawRoomWashOverlay(ctx, map, node, {
-      fillColor: INK.verdigris,
-      alpha: 0.20,
-      strokeColor: INK.verdigris,
-      strokeAlpha: 0.36
-    });
+  if (!isInitial) {
+    for (const roomId of intel.safeAlibiZones.emptyNodeIds) {
+      if (highRiskSet.has(roomId)) continue;
+      const node = nodeMap.get(roomId);
+      if (!node) continue;
+      drawRoomWashOverlay(ctx, map, node, {
+        fillColor: INK.verdigris,
+        alpha: 0.20,
+        strokeColor: INK.verdigris,
+        strokeAlpha: 0.36
+      });
+    }
+
+    // Subtle crimson-dashed outline for rooms holding a solo Good player last step (Devil scent!)
+    for (const roomId of intel.previousStepSoloRooms) {
+      if (highRiskSet.has(roomId)) continue;
+      const node = nodeMap.get(roomId);
+      if (!node) continue;
+      drawRoomWashOverlay(ctx, map, node, {
+        fillColor: INK.crimson,
+        alpha: 0.14,
+        strokeColor: INK.crimson,
+        strokeAlpha: 0.52,
+        dashed: true
+      });
+    }
   }
 
   for (const roomId of intel.highRiskTaskRoomIds) {
@@ -1219,20 +1274,22 @@ export async function renderEvilTacticalMap(
     });
   }
 
-  // Layer 2: Base stair connectors + teammate routes + own route
+  // Layer 2: Base stair connectors + teammate routes + own route (omitted on Step-0 Radar overview)
   drawBaseStairLinks(ctx, map);
 
-  for (const mate of intel.teammates) {
-    drawDiegeticRoute(ctx, map, mate.path, nodeMap, edgeLookup, INK.sepia, 2.4, placer, true, true);
+  if (!isInitial) {
+    for (const mate of intel.teammates) {
+      drawDiegeticRoute(ctx, map, mate.path, nodeMap, edgeLookup, INK.sepia, 2.4, placer, true, true);
+    }
+    drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.8, placer, false, false);
   }
-
-  drawDiegeticRoute(ctx, map, intel.path, nodeMap, edgeLookup, INK.crimson, 3.8, placer, false, false);
 
   // Layer 3: Room Names ABOVE route lines & washes
   drawRoomLabels(ctx, map, placer);
 
-  // Layer 4: Teammate PFPs + Witness PFPs & clean Discord names TOPMOST
-  for (const mate of intel.teammates) {
+  if (!isInitial) {
+    // Layer 4: Teammate PFPs + Witness PFPs & clean Discord names TOPMOST
+    for (const mate of intel.teammates) {
     const mateRoom = nodeMap.get(mate.endRoomId);
     if (!mateRoom) continue;
     const p = projectToFolio(map, mateRoom.floor, mateRoom.x, mateRoom.y);
@@ -1318,19 +1375,30 @@ export async function renderEvilTacticalMap(
       );
     }
   }
+  } // end if (!isInitial)
 
-  drawDiegeticLegendBar(ctx, [
-    { kind: 'start_ring', label: 'Mulai' },
-    { kind: 'end_pin', label: 'Akhir' },
-    { kind: 'route_crimson', label: 'Jejak' },
-    { kind: 'route_sepia_dash', label: 'Rekan' },
-    { kind: 'stair_dash', label: 'Tangga' },
-    { kind: 'pfp_red', label: 'Saksi' },
-    { kind: 'pfp_brass', label: 'Pintu' },
-    { kind: 'pfp_sepia', label: 'Dengar' },
-    { kind: 'swatch_brass', label: 'Tugas Tinggi' },
-    { kind: 'swatch_verdigris', label: 'Alibi Aman' }
-  ]);
+  drawDiegeticLegendBar(
+    ctx,
+    isInitial
+      ? [
+          { kind: 'stair_dash', label: 'Tangga' },
+          { kind: 'swatch_brass', label: 'Tugas Tinggi' },
+          { kind: 'swatch_blackout', label: 'Blackout' }
+        ]
+      : [
+          { kind: 'start_ring', label: 'Mulai' },
+          { kind: 'end_pin', label: 'Akhir' },
+          { kind: 'route_crimson', label: 'Jejak' },
+          { kind: 'route_sepia_dash', label: 'Rekan' },
+          { kind: 'stair_dash', label: 'Tangga' },
+          { kind: 'pfp_red', label: 'Saksi' },
+          { kind: 'pfp_brass', label: 'Pintu' },
+          { kind: 'pfp_sepia', label: 'Dengar' },
+          { kind: 'swatch_brass', label: 'Tugas Tinggi' },
+          { kind: 'swatch_solo', label: 'Solo Lalu' },
+          { kind: 'swatch_verdigris', label: 'Alibi Aman' }
+        ]
+  );
 
   return encodeCanvas(canvas, options.format ?? 'webp');
 }

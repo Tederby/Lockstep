@@ -1,6 +1,7 @@
 import type {
   CorpseDiscoveryEvent,
   GameResult,
+  GameState,
   MapDefinition,
   MissingPlayerNotice,
   PlayerState,
@@ -51,38 +52,26 @@ export class RoundRenderCache {
     this.stepNumber = simulation.step;
     this.format = options.format ?? 'webp';
 
-    const tasks: Array<Promise<void>> = [
-      renderPublicMap(map, simulation.publicIntel, options).then((buf) => {
-        this.publicBuffer = buf;
-      }),
-      renderSpectatorOmniscientMap(map, simulation, players, options).then((buf) => {
-        this.spectatorBuffer = buf;
-      })
-    ];
+    this.publicBuffer = await renderPublicMap(map, simulation.publicIntel, options);
+    this.spectatorBuffer = await renderSpectatorOmniscientMap(map, simulation, players, options);
 
     for (const [playerId, goodIntel] of Object.entries(simulation.goodIntelByPlayer)) {
       const displayName = players[playerId]?.displayName ?? playerId;
-      tasks.push(
-        renderGoodPersonalMap(map, goodIntel, { ...options, playerDisplayName: displayName }).then(
-          (buf) => {
-            this.playerBuffers.set(playerId, buf);
-          }
-        )
-      );
+      const buf = await renderGoodPersonalMap(map, goodIntel, {
+        ...options,
+        playerDisplayName: displayName
+      });
+      this.playerBuffers.set(playerId, buf);
     }
 
     for (const [playerId, devilIntel] of Object.entries(simulation.devilIntelByPlayer)) {
       const displayName = players[playerId]?.displayName ?? playerId;
-      tasks.push(
-        renderEvilTacticalMap(map, devilIntel, { ...options, playerDisplayName: displayName }).then(
-          (buf) => {
-            this.playerBuffers.set(playerId, buf);
-          }
-        )
-      );
+      const buf = await renderEvilTacticalMap(map, devilIntel, {
+        ...options,
+        playerDisplayName: displayName
+      });
+      this.playerBuffers.set(playerId, buf);
     }
-
-    await Promise.all(tasks);
   }
 
   public async preRenderOverviewPublicMap(
@@ -113,6 +102,100 @@ export class RoundRenderCache {
       },
       { themeTitle: params.themeTitle, corpseNamesByRoom: params.corpseNamesByRoom, format: 'webp' }
     );
+  }
+
+  /**
+   * Pre-renders Step-0 initial maps (Task room for Good, High-Risk Task Radar for Devil)
+   * so players can inspect `🗺️ Buka Peta` during `BRIEFING_MEETING` and before Step 1.
+   */
+  public async preRenderInitialCycleMaps(
+    map: MapDefinition,
+    state: GameState,
+    options: { themeTitle?: string; avatarCache?: AvatarCache; format?: 'webp' | 'png' } = {}
+  ): Promise<void> {
+    this.publicBuffer = null;
+    this.spectatorBuffer = null;
+    this.playerBuffers.clear();
+    this.cycleNumber = state.cycle;
+    this.stepNumber = 0;
+    this.format = options.format ?? 'webp';
+
+    const alivePlayers = state.playerOrder
+      .map((id) => state.players[id]!)
+      .filter((p) => p !== undefined && p.alive && !p.spectator);
+
+    const activeTasks = Object.values(state.cycleTasks).filter(
+      (t) => !t.completed && state.players[t.playerId]?.alive
+    );
+    const highRiskRoomIds = activeTasks
+      .filter((t) => t.risk === 'high')
+      .map((t) => t.roomId)
+      .sort();
+    const discoveredTkpRoomIds = state.corpses
+      .filter((c) => c.discovered)
+      .map((c) => c.roomId);
+
+    this.publicBuffer = await renderPublicMap(
+      map,
+      {
+        cycle: state.cycle,
+        step: 0,
+        isForcedReturn: false,
+        discoveredTkpRoomIds,
+        activeBlackoutNodeIds: state.activeBlackoutNodeIds,
+        activeTaskCount: activeTasks.length,
+        corpseDiscoveries: [],
+        missingNotices: [],
+        abandonedAnomalies: []
+      },
+      options
+    );
+
+    for (const p of alivePlayers) {
+      const dummyPath = {
+        playerId: p.id,
+        startRoomId: p.currentRoom,
+        endRoomId: p.currentRoom,
+        positions: [p.currentRoom]
+      };
+      if (p.faction === 'GOOD') {
+        const buf = await renderGoodPersonalMap(
+          map,
+          {
+            playerId: p.id,
+            cycle: state.cycle,
+            step: 0,
+            isForcedReturn: false,
+            path: dummyPath,
+            sightings: [],
+            currentTask: state.cycleTasks[p.id],
+            activeBlackoutNodeIds: state.activeBlackoutNodeIds
+          },
+          { ...options, playerDisplayName: p.displayName }
+        );
+        this.playerBuffers.set(p.id, buf);
+      } else if (p.faction === 'EVIL') {
+        const buf = await renderEvilTacticalMap(
+          map,
+          {
+            playerId: p.id,
+            cycle: state.cycle,
+            step: 0,
+            isForcedReturn: false,
+            path: dummyPath,
+            sightings: [],
+            teammates: [],
+            witnessAlerts: [],
+            safeAlibiZones: { emptyNodeIds: [], emptyEdges: [] },
+            highRiskTaskRoomIds: highRiskRoomIds,
+            previousStepSoloRooms: [],
+            activeBlackoutNodeIds: state.activeBlackoutNodeIds
+          },
+          { ...options, playerDisplayName: p.displayName }
+        );
+        this.playerBuffers.set(p.id, buf);
+      }
+    }
   }
 
   public async preRenderBriefingCard(params: {

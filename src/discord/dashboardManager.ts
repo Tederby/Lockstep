@@ -12,6 +12,7 @@ import {
   type MessageEditOptions,
   type TextChannel
 } from 'discord.js';
+import { getRoomGimmick } from '../config/gimmicks.js';
 import { getSelectableNodes } from '../config/mapLoader.js';
 import { getTheme } from '../config/themes.js';
 import { getActivePlayers, getAlivePlayers } from '../engine/gameState.js';
@@ -48,12 +49,18 @@ export const CUSTOM_IDS = {
   ROAMING_DEST_SELECT: 'ls:roam_dest',
   VIEW_PERSONAL_MAP: 'ls:view_map',
   SPECIAL_ACTION: 'ls:special_action',
-  // Ephemeral Special Action panel controls
-  DEVIL_MODE_SELECT: 'ls:devil_mode',
-  DEVIL_TARGET_SELECT: 'ls:devil_target',
+  // Ephemeral Devil Action panel & under-map quick controls
+  DEVIL_KILL_BTN: 'ls:devil_kill_btn',
+  DEVIL_KILL_SELECT: 'ls:devil_kill_sel',
+  DEVIL_CLEAR_KILL: 'ls:devil_clear_kill',
+  DEVIL_STALK_SELECT: 'ls:devil_stalk_sel',
   DEVIL_IGNORE_CORPSE_TOGGLE: 'ls:devil_ignore_corpse',
   GIMMICK_PLAYER_SELECT: 'ls:gimmick_player',
   GIMMICK_ROOM_SELECT: 'ls:gimmick_room',
+  // Inline ephemeral step controls (attached directly on ROAMING_DEST_SELECT reply)
+  STEP_IGNORE_CORPSE: 'ls:step_ignore_corpse',
+  STEP_GIMMICK_PLAYER: 'ls:step_gimmick_player',
+  STEP_GIMMICK_ROOM: 'ls:step_gimmick_room',
   // Day / Vote controls
   VOTE_PANEL: 'ls:vote_panel',
   VOTE_SELECT: 'ls:vote_select'
@@ -311,6 +318,7 @@ export class DashboardManager {
       descLines.push(
         `🎙️ Semua mic terbuka di <#${voiceChannelId}>. Diskusikan rencana awal di **Ruang Sidang**!`,
         `📋 Tugas aktif di manor: **${allTasks.length} tugas** (${highRiskCount} Risiko Tinggi — lokasi dirahasiakan).`,
+        `💡 Klik **🗺️ ${theme.ui.buttons.viewMap}** dulu sebelum melangkah untuk melihat tugas / radar.`,
         `✅ Siap mulai Roaming: **${readyCount}/${alivePlayers.length}**`
       );
 
@@ -335,13 +343,18 @@ export class DashboardManager {
           .setLabel(`${theme.ui.buttons.readyToRoam} (${readyCount}/${alivePlayers.length})`)
           .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.VIEW_PERSONAL_MAP)
+          .setLabel(`🗺️ ${theme.ui.buttons.viewMap}`)
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(!renderCache.getPublicMap() && renderCache.getCachedPlayerCount() === 0),
+        new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.CHECK_ROLE)
           .setLabel(theme.ui.buttons.checkRole)
           .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.SPECIAL_ACTION)
-          .setLabel(theme.ui.buttons.specialAction)
-          .setStyle(ButtonStyle.Primary),
+          .setLabel(`🩸 ${theme.ui.buttons.specialAction}`)
+          .setStyle(ButtonStyle.Danger),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
           .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
@@ -365,13 +378,25 @@ export class DashboardManager {
         embed.setImage(`attachment://lockstep-public.${ext}`);
       }
 
+      const isPreReturnPause =
+        !isStep &&
+        state.step >= state.config.roamingStepsPerCycle &&
+        (state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+
       descLines.push(
         `🔇 Semua mic di <#${voiceChannelId}> sedang di-mute.`,
         isStep
-          ? `🧭 Pilih tujuan **Langkah ${state.step}/${state.config.roamingStepsPerCycle}** langsung dari dropdown di bawah (hasil & peta jejak otomatis muncul setelah langkah selesai).`
-          : `👣 Langkah **${state.step}/${state.config.roamingStepsPerCycle}** selesai! Hasil & peta jejak dikirim otomatis ke pesan pribadimu (atau klik **🗺️ ${theme.ui.buttons.viewMap}**).`,
+          ? `🧭 Pilih tujuan **Langkah ${state.step}/${state.config.roamingStepsPerCycle}** langsung dari dropdown di bawah (hasil & peta otomatis muncul setelah langkah selesai).`
+          : isPreReturnPause
+            ? `👣 Langkah terakhir selesai! Semua pemain bersiap kembali ke **Ruang Sidang**...`
+            : `👣 Langkah **${state.step}/${state.config.roamingStepsPerCycle}** selesai! Hasil & peta dikirim otomatis ke pesan pribadimu (atau klik **🗺️ ${theme.ui.buttons.viewMap}**).`,
         `📝 Pilihan masuk: **${submittedCount}/${alivePlayers.length}**`
       );
+      if (isStep && state.step === 1) {
+        descLines.push(
+          `💡 Klik **🗺️ ${theme.ui.buttons.viewMap}** dulu sebelum melangkah untuk melihat tugas / radar.`
+        );
+      }
       if (state.activeBlackoutNodeIds.length > 0) {
         const names = state.activeBlackoutNodeIds.map((id) => nodeMap.get(id)?.shortLabel ?? id);
         descLines.push(`⚠️ **Sektor Gelap (Blackout):** ${names.join(', ')}`);
@@ -403,20 +428,36 @@ export class DashboardManager {
       // Public 25-option dropdown DIRECTLY on Dashboard during ROAMING_STEP (STAY + 24 rooms)
       if (isStep) {
         const selectableRooms = getSelectableNodes(map).slice(0, 24);
+        const activeTkpRoomIds = new Set(
+          state.corpses
+            .filter((c) => c.discovered && c.tkpRevisitActive)
+            .map((c) => c.roomId)
+        );
+        const blackoutSet = new Set(state.activeBlackoutNodeIds);
         const destMenu = new StringSelectMenuBuilder()
           .setCustomId(CUSTOM_IDS.ROAMING_DEST_SELECT)
           .setPlaceholder(`Langkah ${state.step}: Pilih ruangan tujuan (rahasia)`)
           .addOptions([
             {
               label: 'Diam di Tempat',
-              description: 'Tetap berada di ruangan saat ini (memicu gimmick lokal jika ada)',
+              description: 'Tetap di ruangan sekarang (gimmick/tugas lokal otomatis jalan)'.slice(0, 100),
               value: 'STAY'
             },
-            ...selectableRooms.map((node) => ({
-              label: node.name,
-              description: node.isOutdoor ? `${node.wing} • Area Luar` : node.wing,
-              value: node.id
-            }))
+            ...selectableRooms.map((node) => {
+              const floorTag = node.isOutdoor ? `[${node.floor} Luar]` : `[${node.floor}]`;
+              const prefixes: string[] = [];
+              if (activeTkpRoomIds.has(node.id)) prefixes.push('🔍 TKP');
+              if (blackoutSet.has(node.id)) prefixes.push('⚠️ Blackout');
+              const gimmick = getRoomGimmick(node.id);
+              const detail = gimmick ? gimmick.dropdownHint : node.wing;
+              const prefixStr = prefixes.length > 0 ? `${prefixes.join(' · ')} · ` : '';
+              const desc = `${floorTag} ${prefixStr}${detail}`.slice(0, 100);
+              return {
+                label: node.name,
+                description: desc,
+                value: node.id
+              };
+            })
           ]);
         components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(destMenu));
       }
@@ -426,12 +467,12 @@ export class DashboardManager {
           .setCustomId(CUSTOM_IDS.VIEW_PERSONAL_MAP)
           .setLabel(`🗺️ ${theme.ui.buttons.viewMap}`)
           .setStyle(ButtonStyle.Success)
-          .setDisabled(!renderCache.getPublicMap() || state.lastStepResult === null),
+          .setDisabled(!renderCache.getPublicMap() && renderCache.getCachedPlayerCount() === 0),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.SPECIAL_ACTION)
-          .setLabel(theme.ui.buttons.specialAction)
-          .setStyle(ButtonStyle.Primary)
-          .setDisabled(!isStep),
+          .setLabel(`🩸 ${theme.ui.buttons.specialAction}`)
+          .setStyle(ButtonStyle.Danger)
+          .setDisabled(!isStep && !isPreReturnPause),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.CHECK_ROLE)
           .setLabel(theme.ui.buttons.checkRole)

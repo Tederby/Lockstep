@@ -77,8 +77,8 @@ export const THEMES: Record<string, ThemeDefinition> = {
       devil: {
         name: 'Devil',
         badge: 'Devil',
-        shortDesc: 'Gunakan Radar Tugas Risiko Tinggi, mode Sergap Ruangan atau Buru Target, serta manipulasi TKP dan Insinerator untuk mengalahkan Tahanan.',
-        stepInstruction: 'Pilih ruangan tujuan seperti biasa, lalu buka Aksi Khusus untuk mengaktifkan Sergap Ruangan, Buru Target, atau mengabaikan mayat agar tidak memicu alarm.'
+        shortDesc: 'Cek Radar Tugas Tinggi via Buka Peta, buntuti target 1 langkah, dan tekan Bunuh saat berada di ruangan yang sama dengan Tahanan.',
+        stepInstruction: 'Buka Peta untuk cek Radar Tugas Tinggi. Pilih tujuan lewat dropdown, atau tekan Aksi Devil untuk Buntuti target (1 langkah) / Bunuh target yang sekamar.'
       }
     },
     ui: {
@@ -94,8 +94,8 @@ export const THEMES: Record<string, ThemeDefinition> = {
       gameOverTitle: 'Permainan Selesai',
       buttons: {
         checkRole: 'Cek Identitas',
-        specialAction: 'Aksi Khusus',
-        viewMap: 'Jejak',
+        specialAction: 'Aksi Devil',
+        viewMap: 'Buka Peta',
         vote: 'Voting Anonim',
         readyToRoam: 'Selesai Rapat',
         voteTransferHost: 'Vote Ganti Host',
@@ -147,8 +147,8 @@ export const THEMES: Record<string, ThemeDefinition> = {
       devil: {
         name: 'Devil',
         badge: 'Devil',
-        shortDesc: 'Manfaatkan radar tugas risiko tinggi, sergap atau buru target, dan samarkan TKP.',
-        stepInstruction: 'Gunakan Aksi Khusus untuk mengatur mode Sergap Ruangan, Buru Target, atau mengabaikan mayat.'
+        shortDesc: 'Cek Radar Tugas Tinggi via Buka Peta, buntuti target 1 langkah, dan tekan Bunuh saat sekamar dengan Pasien.',
+        stepInstruction: 'Buka Peta untuk Radar Tugas Tinggi. Gunakan dropdown untuk bergerak atau Aksi Devil untuk Buntuti / Bunuh.'
       }
     },
     ui: {
@@ -164,8 +164,8 @@ export const THEMES: Record<string, ThemeDefinition> = {
       gameOverTitle: 'Sesi Berakhir',
       buttons: {
         checkRole: 'Cek Identitas',
-        specialAction: 'Aksi Khusus',
-        viewMap: 'Jejak',
+        specialAction: 'Aksi Devil',
+        viewMap: 'Buka Peta',
         vote: 'Voting Anonim',
         readyToRoam: 'Selesai Rapat',
         voteTransferHost: 'Vote Ganti Host',

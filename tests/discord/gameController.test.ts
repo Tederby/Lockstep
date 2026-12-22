@@ -4,8 +4,9 @@ import { GameController } from '../../src/discord/gameController.js';
 import type { GuildStore } from '../../src/discord/guildStore.js';
 import type { DashboardManager } from '../../src/discord/dashboardManager.js';
 import type { VoiceManager } from '../../src/discord/voiceManager.js';
-import type { PrivateThreadManager } from '../../src/discord/threadManager.js';
+import { PrivateThreadManager } from '../../src/discord/threadManager.js';
 import type { SfxCue, VoiceSoundManager } from '../../src/discord/soundManager.js';
+import { RoundRenderCache } from '../../src/renderer/cache.js';
 import type { GameResult } from '../../src/engine/types.js';
 
 function createHarness(playerCount = 4) {
@@ -108,10 +109,12 @@ function createHarness(playerCount = 4) {
 describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('runs BRIEFING_MEETING -> ROAMING_STEP -> ROAMING_PAUSE -> DAY_REPORT -> DISCUSSION_VOTE -> VOTE_RESULT -> next cycle', async () => {
     vi.useFakeTimers();
+    vi.spyOn(RoundRenderCache.prototype, 'preRenderInitialCycleMaps').mockResolvedValue(undefined);
     const { controller, guild, eventsOrder } = createHarness(4);
 
     await controller.openOrResetLobby(guild);
@@ -226,6 +229,7 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
 
   it('runs Dev Test mode manually with 1 human + 5 Bot AI, zero timers, and Ruang Gelap human-only member add', async () => {
     vi.useFakeTimers();
+    vi.spyOn(RoundRenderCache.prototype, 'preRenderInitialCycleMaps').mockResolvedValue(undefined);
     const { controller, guild, threads } = createHarness(1);
     await controller.openOrResetLobby(guild);
     await controller.configureDevTest(
@@ -289,6 +293,7 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
 
   it('plays phase SFX cues in sequence and skips voice join/play when voiceSfxEnabled is false', async () => {
     vi.useFakeTimers();
+    vi.spyOn(RoundRenderCache.prototype, 'preRenderInitialCycleMaps').mockResolvedValue(undefined);
     const { controller, guild, sfxCalls, sound } = createHarness(4);
 
     // Disabled mode -> zero join/play calls
@@ -324,7 +329,7 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
     for (const id of ['u1', 'u2', 'u3', 'u4']) {
       await controller.submitRoamingChoice(guild, id, 'f1_lounge');
     }
-    await vi.advanceTimersByTimeAsync(session.state.config.roamingStepPauseSeconds * 1000);
+    await vi.advanceTimersByTimeAsync(session.state.config.returnPrepPauseSeconds * 1000);
     await vi.advanceTimersByTimeAsync(session.state.config.dayReportDurationSeconds * 1000);
 
     // Non-eliminating majority SKIP -> vote_verdict
@@ -360,6 +365,7 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
 
   it('auto-pushes personal maps into step ephemerals, deletes stale replies, and toggles Dev Test pacing live', async () => {
     vi.useFakeTimers();
+    vi.spyOn(RoundRenderCache.prototype, 'preRenderInitialCycleMaps').mockResolvedValue(undefined);
     const { controller, guild, sfxCalls } = createHarness(1);
     await controller.openOrResetLobby(guild);
     await controller.configureDevTest(
@@ -409,5 +415,46 @@ describe('GameController v2 Lifecycle, Host Auth, DC Tracking & Concurrency', ()
     expect(secondInteraction.editReply).toHaveBeenCalledTimes(1);
     expect(sfxCalls).toContain('cue:footstep');
     expect(session.state.phase).toBe('ROAMING_PAUSE');
+  });
+
+  it('supports pre-return Tick-0 kill during final-step ROAMING_PAUSE and 1-step stalk locking', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(RoundRenderCache.prototype, 'preRenderInitialCycleMaps').mockResolvedValue(undefined);
+    const { controller, guild } = createHarness(4);
+    await controller.openOrResetLobby(guild);
+    await controller.startMatch(guild);
+    const session = controller.getSession('g1')!;
+
+    await controller.enterRoamingFromBriefingPhase(guild);
+    vi.spyOn(session.renderCache, 'preRenderStep').mockImplementation(async () => {
+      (session.renderCache as unknown as { publicBuffer: Buffer }).publicBuffer = Buffer.from('webp');
+    });
+    vi.spyOn(session.renderCache, 'preRenderCorpseCard').mockImplementation(async () => undefined);
+
+    const devilId = Object.values(session.state.players).find((p) => p.faction === 'EVIL')!.id;
+    const goods = Object.values(session.state.players)
+      .filter((p) => p.faction === 'GOOD')
+      .map((p) => p.id);
+
+    // Devil locks step 1 immediately via 1-step Stalk targeting goods[0]
+    const stalkRes = await controller.submitDevilStalkChoice(guild, devilId, goods[0]!);
+    expect(stalkRes.ok).toBe(true);
+    expect(session.state.stepIntents[devilId]?.stalkTargetId).toBe(goods[0]!);
+
+    // Force final step & send everyone to f2_library so Devil and goods[0] share room on final pause
+    session.state.step = session.state.config.roamingStepsPerCycle;
+    await controller.submitRoamingChoice(guild, goods[0]!, 'f2_library');
+    await controller.submitRoamingChoice(guild, goods[1]!, 'f1_parlor');
+    await controller.submitRoamingChoice(guild, goods[2]!, 'f1_dining_hall');
+    expect(session.state.phase).toBe('ROAMING_PAUSE');
+
+    // Devil arms Tick-0 pre-return kill on goods[0] during final-step pause!
+    const armed = await controller.setDevilKillTarget(guild, devilId, goods[0]!);
+    expect(armed).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(session.state.config.returnPrepPauseSeconds * 1000);
+    expect(session.state.phase).toBe('DAY_REPORT');
+    expect(session.state.players[goods[0]!]?.alive).toBe(false);
+    expect(session.state.cycleKillUsed).toBe(true);
   });
 });

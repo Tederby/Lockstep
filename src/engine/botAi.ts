@@ -1,4 +1,5 @@
 import { ROOM_GIMMICKS } from '../config/gimmicks.js';
+import { getKillableGoodTargetsInRoom } from './gameState.js';
 import type { SeededRng } from './rng.js';
 import type { GameState, MapDefinition, StepIntent } from './types.js';
 
@@ -103,91 +104,101 @@ export function generateBotStepIntents(
       continue;
     }
 
-    // Devil bot heuristic
+    // Devil bot heuristic (Tick-0 kill + 1-step pure-movement stalk)
     const ignoreCorpse = rng.next() < 0.75;
-    let intent: StepIntent = {
-      playerId: bot.id,
-      destinationRoomId:
-        selectableRoomIds.length > 0 ? rng.pick(selectableRoomIds) : 'STAY',
-      devilMode: 'none',
-      ignoreCorpse
-    };
+    let destinationRoomId = selectableRoomIds.length > 0 ? rng.pick(selectableRoomIds) : 'STAY';
+    let killTargetId: string | undefined;
+    let stalkTargetId: string | undefined;
+    let gimmickTargetRoomId: string | undefined;
 
-    if (!state.cycleKillUsed) {
-      if (state.step <= 1) {
-        if (rng.next() < 0.5) {
-          const pool = highRiskRooms.length > 0 ? highRiskRooms : nonClinicRooms;
-          intent.devilMode = 'ambush';
-          intent.destinationRoomId =
-            pool.length > 0 ? rng.pick(pool) : intent.destinationRoomId;
-        } else {
-          intent.devilMode = 'none';
-          intent.destinationRoomId =
-            selectableRoomIds.length > 0 ? rng.pick(selectableRoomIds) : 'STAY';
-        }
-      } else if (
-        !state.devilStalkBlockedNextStep &&
-        aliveGoodIds.length > 0 &&
-        rng.next() < 0.45
-      ) {
-        intent.devilMode = 'stalk';
-        intent.devilTargetId = rng.pick(aliveGoodIds);
-        intent.destinationRoomId =
-          selectableRoomIds.length > 0 ? rng.pick(selectableRoomIds) : 'STAY';
-      } else if (rng.next() < 0.65) {
+    // 1. Check if we can execute a Tick-0 kill in our current room right now
+    const killable = getKillableGoodTargetsInRoom(state, map, bot.id, false);
+    if (killable.length === 1 && rng.next() < 0.9) {
+      killTargetId = killable[0]!.id;
+      // Pick an escape room different from the kill room
+      const escapePool = selectableRoomIds.filter((r) => r !== bot.currentRoom);
+      if (escapePool.length > 0) destinationRoomId = rng.pick(escapePool);
+    } else if (killable.length >= 2 && rng.next() < 0.2) {
+      killTargetId = rng.pick(killable).id;
+      const escapePool = selectableRoomIds.filter((r) => r !== bot.currentRoom);
+      if (escapePool.length > 0) destinationRoomId = rng.pick(escapePool);
+    }
+
+    // 2. Movement / pursuit heuristic
+    if (!state.cycleKillUsed && !killTargetId) {
+      if (!state.devilStalkBlockedNextStep && aliveGoodIds.length > 0 && rng.next() < 0.5) {
+        stalkTargetId = rng.pick(aliveGoodIds);
+      } else {
         const pool =
           highRiskRooms.length > 0
             ? highRiskRooms
             : soloNonClinicRooms.length > 0
               ? soloNonClinicRooms
               : nonClinicRooms;
-        intent.devilMode = 'ambush';
-        intent.destinationRoomId =
-          pool.length > 0 ? rng.pick(pool) : intent.destinationRoomId;
-      } else if (
-        hasUndiscoveredFreshCorpse &&
-        !state.incineratorUsedThisCycle &&
-        selectableSet.has('b1f_incinerator')
-      ) {
-        intent.devilMode = 'none';
-        intent.destinationRoomId = 'b1f_incinerator';
-      } else if (activeTkpRooms.length > 0) {
-        intent.devilMode = 'none';
-        intent.destinationRoomId = activeTkpRooms[0]!;
+        if (pool.length > 0) destinationRoomId = rng.pick(pool);
       }
-    } else {
-      intent.devilMode = 'none';
+    } else if (state.cycleKillUsed) {
       if (
         hasUndiscoveredFreshCorpse &&
         !state.incineratorUsedThisCycle &&
         selectableSet.has('b1f_incinerator') &&
         rng.next() < 0.45
       ) {
-        intent.destinationRoomId = 'b1f_incinerator';
+        destinationRoomId = 'b1f_incinerator';
       } else if (activeTkpRooms.length > 0 && rng.next() < 0.45) {
-        intent.destinationRoomId = rng.pick(activeTkpRooms);
+        destinationRoomId = rng.pick(activeTkpRooms);
       } else if (breakerRooms.length > 0 && rng.next() < 0.25) {
-        intent.destinationRoomId = rng.pick(breakerRooms);
-        if (selectableRoomIds.length > 0) {
-          intent.gimmickTargetRoomId = rng.pick(selectableRoomIds);
-        }
-      } else if (selectableRoomIds.length > 0) {
-        intent.destinationRoomId = rng.pick(selectableRoomIds);
+        destinationRoomId = rng.pick(breakerRooms);
+        if (selectableRoomIds.length > 0) gimmickTargetRoomId = rng.pick(selectableRoomIds);
       }
     }
 
     if (
-      breakerRooms.includes(intent.destinationRoomId) &&
-      !intent.gimmickTargetRoomId &&
+      breakerRooms.includes(destinationRoomId) &&
+      !gimmickTargetRoomId &&
       selectableRoomIds.length > 0
     ) {
-      intent.gimmickTargetRoomId = rng.pick(selectableRoomIds);
+      gimmickTargetRoomId = rng.pick(selectableRoomIds);
     }
 
-    generated[bot.id] = intent;
+    generated[bot.id] = {
+      playerId: bot.id,
+      destinationRoomId,
+      ...(killTargetId ? { killTargetId } : {}),
+      ...(stalkTargetId ? { stalkTargetId } : {}),
+      ignoreCorpse,
+      ...(gimmickTargetRoomId ? { gimmickTargetRoomId } : {})
+    };
   }
 
   return generated;
+}
+
+/**
+ * Generates optional Tick-0 pre-return kills for Dev Test Devil bots during the final-step
+ * `ROAMING_PAUSE` right before Forced Return to `f1_courtroom`.
+ */
+export function generateBotPreReturnKillIntents(
+  state: GameState,
+  map: MapDefinition,
+  rng: SeededRng
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (state.cycleKillUsed) return result;
+
+  for (const pid of state.playerOrder) {
+    const bot = state.players[pid];
+    if (!bot || !bot.alive || bot.spectator || !bot.isBotAi || bot.faction !== 'EVIL') continue;
+    if (state.stepIntents[pid]?.killTargetId) continue;
+
+    const killable = getKillableGoodTargetsInRoom(state, map, pid, true);
+    if (killable.length === 1 && rng.next() < 0.9) {
+      result[pid] = killable[0]!.id;
+    } else if (killable.length >= 2 && rng.next() < 0.2) {
+      result[pid] = rng.pick(killable).id;
+    }
+  }
+  return result;
 }
 
 /**
@@ -231,6 +242,11 @@ export function generateBotVotes(
           eligibleIds.has(sighting.otherPlayerId)
         ) {
           suspectSet.add(sighting.otherPlayerId);
+        }
+      }
+      for (const witness of goodIntel.murderWitnesses ?? []) {
+        if (eligibleIds.has(witness.killerId)) {
+          suspectSet.add(witness.killerId);
         }
       }
     }

@@ -20,7 +20,7 @@ function makePlayer(id: string, name: string, role: PlayerState['role'], room: s
   };
 }
 
-describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
+describe('Lockstep v2 Multi-Step Roaming Simulation Engine (Tick-0 Kill & 1-Step Stalk)', () => {
   const map = loadDefaultMap();
 
   it('emits 3-tier clues: wall_audio = implicit_presence (indoor only), door_sight = implicit_count, direct pass/final room = explicit', () => {
@@ -32,9 +32,6 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
       e: makePlayer('e', 'Eka', 'civilian', 'f1_parlor')
     };
 
-    // obs moves f1_lounge -> f1_nw_corridor (sees b & c via door_sight -> implicit_count x2)
-    // and stays adjacent to f1_courtyard from f1_lounge at wall (implicit_presence ?)
-    // d stays in f1_entrance_hall; wait: let obs end in f1_parlor with e staying -> EXPLICIT final_room!
     const intents: Record<string, StepIntent> = {
       obs: { playerId: 'obs', destinationRoomId: 'f1_parlor' },
       b: { playerId: 'b', destinationRoomId: 'STAY' },
@@ -64,11 +61,8 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
     });
 
     const obsSightings = res.goodIntelByPlayer['obs']!.sightings;
-    // Explicit final_room with e (Eka) who stayed in f1_parlor
     expect(obsSightings.some((s) => s.clueTier === 'explicit' && s.otherPlayerId === 'e')).toBe(true);
-    // Explicit passing with d (Dito) at f1_entrance_hall
     expect(obsSightings.some((s) => s.clueTier === 'explicit' && s.otherPlayerId === 'd')).toBe(true);
-    // Indoor wall audio behind f1_lounge -> f1_courtyard is implicit_presence (no count, no name)
     const wall = obsSightings.find((s) => s.source === 'wall_audio' && s.nodeId === 'f1_courtyard');
     if (wall) {
       expect(wall.clueTier).toBe('implicit_presence');
@@ -76,7 +70,6 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
       expect(wall.otherPlayerId).toBeUndefined();
     }
 
-    // Separate test for door_sight = implicit_count
     const doorRes = simulateRoamingStep({
       cycle: 2,
       step: 1,
@@ -113,143 +106,107 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
     expect(doorClue!.otherPlayerId).toBeUndefined();
   });
 
-  it('handles Devil ambush: empty abort preserves quota, crowded room aborts, solo kill succeeds, Devil teammate never blocks kill', () => {
-    const basePlayers = () => ({
-      d1: makePlayer('d1', 'Devil1', 'devil', 'f1_courtroom'),
-      d2: makePlayer('d2', 'Devil2', 'devil', 'f1_dining_hall'),
-      g1: makePlayer('g1', 'Good1', 'civilian', 'f2_library'),
-      g2: makePlayer('g2', 'Good2', 'civilian', 'f2_library')
-    });
-
-    // Empty room -> abort, no kill
-    const emptyRes = simulateRoamingStep({
-      cycle: 1,
-      step: 1,
-      map,
-      players: basePlayers(),
-      playerOrder: ['d1', 'd2', 'g1', 'g2'],
-      intents: {
-        d1: { playerId: 'd1', destinationRoomId: 'b1f_cell_block', devilMode: 'ambush' },
-        d2: { playerId: 'd2', destinationRoomId: 'STAY' },
-        g1: { playerId: 'g1', destinationRoomId: 'STAY' },
-        g2: { playerId: 'g2', destinationRoomId: 'STAY' }
-      },
-      cycleTasks: {},
-      corpses: [],
-      cycleKillUsed: false,
-      devilStalkBlockedNextStep: false,
-      incineratorUsedThisCycle: false,
-      devilStepHistory: [],
-      lastVoteByVoter: {},
-      previousStepTraffic: {},
-      previousStepSoloRooms: [],
-      activeBlackoutNodeIds: [],
-      rng: createSeededRng(1)
-    });
-    expect(emptyRes.kills).toHaveLength(0);
-    expect(emptyRes.abortedKills[0]?.reason).toBe('empty_room');
-
-    // Crowded (2 Good in f2_library) -> abort
-    const crowdedRes = simulateRoamingStep({
-      cycle: 1,
-      step: 1,
-      map,
-      players: basePlayers(),
-      playerOrder: ['d1', 'd2', 'g1', 'g2'],
-      intents: {
-        d1: { playerId: 'd1', destinationRoomId: 'f2_library', devilMode: 'ambush' },
-        d2: { playerId: 'd2', destinationRoomId: 'STAY' },
-        g1: { playerId: 'g1', destinationRoomId: 'STAY' },
-        g2: { playerId: 'g2', destinationRoomId: 'STAY' }
-      },
-      cycleTasks: {},
-      corpses: [],
-      cycleKillUsed: false,
-      devilStalkBlockedNextStep: false,
-      incineratorUsedThisCycle: false,
-      devilStepHistory: [],
-      lastVoteByVoter: {},
-      previousStepTraffic: {},
-      previousStepSoloRooms: [],
-      activeBlackoutNodeIds: [],
-      rng: createSeededRng(1)
-    });
-    expect(crowdedRes.kills).toHaveLength(0);
-    expect(crowdedRes.abortedKills[0]?.reason).toBe('crowded_room');
-
-    // 2 Devils + 1 Good in f2_library -> Devil teammate NEVER blocks kill!
-    const pincerRes = simulateRoamingStep({
-      cycle: 1,
-      step: 1,
-      map,
-      players: basePlayers(),
-      playerOrder: ['d1', 'd2', 'g1', 'g2'],
-      intents: {
-        d1: { playerId: 'd1', destinationRoomId: 'f2_library', devilMode: 'ambush' },
-        d2: { playerId: 'd2', destinationRoomId: 'f2_library', devilMode: 'none' },
-        g1: { playerId: 'g1', destinationRoomId: 'STAY' },
-        g2: { playerId: 'g2', destinationRoomId: 'f2_atelier' }
-      },
-      cycleTasks: {},
-      corpses: [],
-      cycleKillUsed: false,
-      devilStalkBlockedNextStep: false,
-      incineratorUsedThisCycle: false,
-      devilStepHistory: [],
-      lastVoteByVoter: {},
-      previousStepTraffic: {},
-      previousStepSoloRooms: [],
-      activeBlackoutNodeIds: [],
-      rng: createSeededRng(1)
-    });
-    expect(pincerRes.kills).toHaveLength(1);
-    expect(pincerRes.kills[0]!.victimId).toBe('g1');
-  });
-
-  it('supports Devil stalk consensus (closest BFS), Klinik 1-step shield, and High-Risk Task stalk block', () => {
+  it('executes Tick-0 same-room kill: victim fails to move, explicit witness triggers auto-alarm, adjacent room hears scream, killer escapes with forensic trail', () => {
     const players: Record<string, PlayerState> = {
-      d1: makePlayer('d1', 'DevilFar', 'devil', 'b1f_cell_block'),
-      d2: makePlayer('d2', 'DevilNear', 'devil', 'f1_lounge'),
-      g1: makePlayer('g1', 'Target', 'civilian', 'f1_infirmary')
+      d1: makePlayer('d1', 'Eka', 'devil', 'f1_lounge'),
+      v1: makePlayer('v1', 'Citra', 'civilian', 'f1_lounge'),
+      w1: makePlayer('w1', 'Bima', 'civilian', 'f1_lounge'),
+      s1: makePlayer('s1', 'Alya', 'civilian', 'f1_courtyard')
     };
 
-    // On Step 1, stalk is on cooldown (`stalk_step1_cooldown`)
-    const step1StalkRes = simulateRoamingStep({
-      cycle: 1,
-      step: 1,
-      map,
-      players,
-      playerOrder: ['d1', 'd2', 'g1'],
-      intents: {
-        d1: { playerId: 'd1', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
-        d2: { playerId: 'd2', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
-        g1: { playerId: 'g1', destinationRoomId: 'STAY' }
-      },
-      cycleTasks: {},
-      corpses: [],
-      cycleKillUsed: false,
-      devilStalkBlockedNextStep: false,
-      incineratorUsedThisCycle: false,
-      devilStepHistory: [],
-      lastVoteByVoter: {},
-      previousStepTraffic: {},
-      previousStepSoloRooms: [],
-      activeBlackoutNodeIds: [],
-      rng: createSeededRng(7)
-    });
-    expect(step1StalkRes.kills).toHaveLength(0);
-    expect(step1StalkRes.abortedKills.every((a) => a.reason === 'stalk_step1_cooldown')).toBe(true);
-
-    // On Step 2, target ends in f1_infirmary -> closest Devil stalk executes into Klinik shield block!
-    const klinikRes = simulateRoamingStep({
+    const res = simulateRoamingStep({
       cycle: 1,
       step: 2,
       map,
       players,
-      playerOrder: ['d1', 'd2', 'g1'],
+      playerOrder: ['d1', 'v1', 'w1', 's1'],
       intents: {
-        d1: { playerId: 'd1', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
-        d2: { playerId: 'd2', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
+        d1: { playerId: 'd1', destinationRoomId: 'b1f_cell_block', killTargetId: 'v1' },
+        v1: { playerId: 'v1', destinationRoomId: 'f1_parlor' },
+        w1: { playerId: 'w1', destinationRoomId: 'f2_library' },
+        s1: { playerId: 's1', destinationRoomId: 'STAY' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(10)
+    });
+
+    // Victim killed at tick 0 in f1_lounge and never reached f1_parlor
+    expect(res.kills).toHaveLength(1);
+    expect(res.kills[0]!.victimId).toBe('v1');
+    expect(res.kills[0]!.roomId).toBe('f1_lounge');
+    expect(res.killedNotices['v1']).toBeDefined();
+    expect(res.pathsByPlayer['v1']!.endRoomId).toBe('f1_lounge');
+    expect(res.pathsByPlayer['v1']!.diedAtEnd).toBe(true);
+
+    // Killer escaped to B1F -> recorded as forensic escape floor on corpse
+    expect(res.pathsByPlayer['d1']!.endRoomId).toBe('b1f_cell_block');
+    expect(res.nextCorpses[0]!.killerEscapeFloor).toBe('B1F');
+
+    // Explicit witness Bima saw Eka kill Citra AND auto-triggered corpse discovery alarm!
+    expect(res.goodIntelByPlayer['w1']!.murderWitnesses).toEqual([
+      { killerId: 'd1', killerName: 'Eka', victimId: 'v1', victimName: 'Citra', roomId: 'f1_lounge' }
+    ]);
+    expect(res.corpseDiscoveries).toHaveLength(1);
+    expect(res.corpseDiscoveries[0]!.temperature).toBe('warm');
+    expect(res.devilIntelByPlayer['d1']!.witnessAlerts.some((w) => w.witnessPlayerId === 'w1' && w.clueTier === 'explicit')).toBe(true);
+
+    // Adjacent room Alya (f1_courtyard wall-adjacent to f1_lounge) heard implicit scream
+    expect(res.goodIntelByPlayer['s1']!.murderScreams).toEqual([{ roomId: 'f1_lounge' }]);
+  });
+
+  it('blocks Tick-0 kill in Step-1 hub and Klinik, and supports 1-step pure-movement Stalk from Step 1', () => {
+    // Step 1 hub protection
+    const hubRes = simulateRoamingStep({
+      cycle: 1,
+      step: 1,
+      map,
+      players: {
+        d1: makePlayer('d1', 'Devil', 'devil', map.hubNodeId),
+        g1: makePlayer('g1', 'Good', 'civilian', map.hubNodeId)
+      },
+      playerOrder: ['d1', 'g1'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'f1_lounge', killTargetId: 'g1', stalkTargetId: 'g1' },
+        g1: { playerId: 'g1', destinationRoomId: 'f2_library' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(7)
+    });
+    expect(hubRes.kills).toHaveLength(0);
+    expect(hubRes.abortedKills.some((a) => a.reason === 'hub_step1_protected')).toBe(true);
+    // Pure-movement Stalk STILL works on Step 1 -> follows g1 to f2_library without auto-kill!
+    expect(hubRes.pathsByPlayer['d1']!.endRoomId).toBe('f2_library');
+
+    // Klinik protection
+    const clinicRes = simulateRoamingStep({
+      cycle: 1,
+      step: 2,
+      map,
+      players: {
+        d1: makePlayer('d1', 'Devil', 'devil', 'f1_infirmary'),
+        g1: makePlayer('g1', 'Good', 'civilian', 'f1_infirmary')
+      },
+      playerOrder: ['d1', 'g1'],
+      intents: {
+        d1: { playerId: 'd1', destinationRoomId: 'STAY', killTargetId: 'g1' },
         g1: { playerId: 'g1', destinationRoomId: 'STAY' }
       },
       cycleTasks: {},
@@ -264,19 +221,22 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
       activeBlackoutNodeIds: [],
       rng: createSeededRng(7)
     });
-    expect(klinikRes.kills).toHaveLength(0);
-    expect(klinikRes.abortedKills.some((a) => a.killerId === 'd2' && a.reason === 'clinic_protected')).toBe(true);
+    expect(clinicRes.kills).toHaveLength(0);
+    expect(clinicRes.abortedKills.some((a) => a.reason === 'clinic_protected')).toBe(true);
 
-    // Blocked stalk via High-Risk Task
+    // High-Risk Task stalk block
     const blockedRes = simulateRoamingStep({
       cycle: 1,
       step: 2,
       map,
-      players,
-      playerOrder: ['d1', 'd2', 'g1'],
+      players: {
+        d1: makePlayer('d1', 'Devil', 'devil', 'f1_lounge'),
+        g1: makePlayer('g1', 'Good', 'civilian', 'f1_parlor')
+      },
+      playerOrder: ['d1', 'g1'],
       intents: {
-        d2: { playerId: 'd2', destinationRoomId: 'STAY', devilMode: 'stalk', devilTargetId: 'g1' },
-        g1: { playerId: 'g1', destinationRoomId: 'f1_parlor' }
+        d1: { playerId: 'd1', destinationRoomId: 'f1_dining_hall', stalkTargetId: 'g1' },
+        g1: { playerId: 'g1', destinationRoomId: 'f2_atelier' }
       },
       cycleTasks: {},
       corpses: [],
@@ -290,7 +250,8 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
       activeBlackoutNodeIds: [],
       rng: createSeededRng(7)
     });
-    expect(blockedRes.abortedKills[0]?.reason).toBe('stalk_blocked');
+    expect(blockedRes.abortedKills.some((a) => a.mode === 'stalk' && a.reason === 'stalk_blocked')).toBe(true);
+    expect(blockedRes.pathsByPlayer['d1']!.endRoomId).toBe('f1_dining_hall');
   });
 
   it('handles persistent corpse discovery (warm vs cold, Devil ignoreCorpse) and post-meeting TKP revisit (forensic vs tamper)', () => {
@@ -312,7 +273,6 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
       investigatedByIds: []
     };
 
-    // Devil with ignoreCorpse walks over corpse silently without discovering
     const ignoreRes = simulateRoamingStep({
       cycle: 1,
       step: 2,
@@ -340,7 +300,6 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
     });
     expect(ignoreRes.corpseDiscoveries).toHaveLength(0);
 
-    // Good finds corpse at Step 2 (diff = 1 -> warm!)
     const findRes = simulateRoamingStep({
       cycle: 1,
       step: 2,
@@ -369,7 +328,6 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
     expect(findRes.corpseDiscoveries).toHaveLength(1);
     expect(findRes.corpseDiscoveries[0]!.temperature).toBe('warm');
 
-    // Post-meeting TKP revisit: Good gets real escape clue; Devil wipes and frames!
     const activeTkp: CorpseState = {
       ...findRes.nextCorpses[0]!,
       tkpRevisitActive: true
@@ -448,11 +406,8 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine', () => {
     expect(gimmick?.gimmickName).toBe('Kotak Suara Sidang');
     expect(gimmick?.summary).toContain('Bima');
     expect(gimmick?.summary).toContain('Devil');
-
-    // Devil sees High-Risk Task Radar rooms
     expect(voteBoxRes.devilIntelByPlayer['d1']!.highRiskTaskRoomIds.length).toBeGreaterThanOrEqual(1);
 
-    // Abandoned task framing anomaly lists owner + decoy(s)
     const task: Record<string, TaskAssignment> = {
       g2: {
         playerId: 'g2',

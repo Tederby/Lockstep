@@ -501,6 +501,35 @@ export function startRoamingFromBriefing(state: GameState): GameState {
   };
 }
 
+/**
+ * Returns alive Good players currently sharing the Devil's room who can be killed at Tick 0.
+ * Returns empty array if quota is spent, in Klinik (`f1_infirmary`), or in Step 1 hub gathering.
+ */
+export function getKillableGoodTargetsInRoom(
+  state: GameState,
+  map: MapDefinition,
+  devilId: string,
+  forForcedReturn = false
+): PlayerState[] {
+  if (state.cycleKillUsed) return [];
+  const devil = state.players[devilId];
+  if (!devil || !devil.alive || devil.spectator || devil.faction !== 'EVIL') return [];
+  const room = devil.currentRoom;
+  if (room === 'f1_infirmary') return [];
+  if (!forForcedReturn && state.step === 1 && room === map.hubNodeId) return [];
+
+  return state.playerOrder
+    .map((id) => state.players[id]!)
+    .filter(
+      (p) =>
+        p !== undefined &&
+        p.alive &&
+        !p.spectator &&
+        p.faction === 'GOOD' &&
+        p.currentRoom === room
+    );
+}
+
 export function submitStepIntent(
   state: GameState,
   intent: StepIntent,
@@ -525,14 +554,17 @@ export function submitStepIntent(
   };
 
   if (player.faction === 'EVIL') {
-    sanitized.devilMode = intent.devilMode ?? 'none';
     sanitized.ignoreCorpse = Boolean(intent.ignoreCorpse);
-    if (sanitized.devilMode === 'stalk' && intent.devilTargetId) {
-      const target = state.players[intent.devilTargetId];
-      if (target && target.alive && !target.spectator && target.faction === 'GOOD') {
-        sanitized.devilTargetId = intent.devilTargetId;
-      } else {
-        sanitized.devilMode = 'none';
+    if (intent.killTargetId) {
+      const killable = getKillableGoodTargetsInRoom(state, map, intent.playerId, false);
+      if (killable.some((t) => t.id === intent.killTargetId)) {
+        sanitized.killTargetId = intent.killTargetId;
+      }
+    }
+    if (intent.stalkTargetId) {
+      const target = state.players[intent.stalkTargetId];
+      if (target && target.alive && !target.spectator && target.id !== intent.playerId) {
+        sanitized.stalkTargetId = intent.stalkTargetId;
       }
     }
   }
@@ -544,6 +576,40 @@ export function submitStepIntent(
       [intent.playerId]: sanitized
     }
   };
+}
+
+/**
+ * Allows a Devil to arm or clear a Tick-0 pre-return kill during the final-step `ROAMING_PAUSE`
+ * (right before forced return to `f1_courtroom`).
+ */
+export function submitPreReturnKillIntent(
+  state: GameState,
+  devilId: string,
+  targetId: string | undefined,
+  map: MapDefinition
+): GameState {
+  if (state.phase !== 'ROAMING_PAUSE') {
+    return state;
+  }
+  const devil = state.players[devilId];
+  if (!devil || !devil.alive || devil.spectator || devil.faction !== 'EVIL') {
+    return state;
+  }
+  const nextIntents = { ...state.stepIntents };
+  if (!targetId) {
+    delete nextIntents[devilId];
+    return { ...state, stepIntents: nextIntents };
+  }
+  const killable = getKillableGoodTargetsInRoom(state, map, devilId, true);
+  if (!killable.some((t) => t.id === targetId)) {
+    return state;
+  }
+  nextIntents[devilId] = {
+    playerId: devilId,
+    destinationRoomId: map.hubNodeId,
+    killTargetId: targetId
+  };
+  return { ...state, stepIntents: nextIntents };
 }
 
 export function haveAllAliveSubmittedStepIntents(state: GameState): boolean {
@@ -648,6 +714,7 @@ export function resolveCurrentRoamingStep(
     previousStepSoloRooms: stepResult.soloGoodRoomsEnd,
     activeBlackoutNodeIds: stepResult.blackoutNodeIdsAfter,
     cycleTasks: nextCycleTasks,
+    stepIntents: {},
     lastStepResult: stepResult,
     tasksCompletedTotal: state.tasksCompletedTotal + stepResult.taskCompletions.length,
     seedState: rng.getState()
@@ -722,10 +789,10 @@ export function advanceFromRoamingPause(
     map,
     players: state.players,
     playerOrder: state.playerOrder,
-    intents: {},
+    intents: state.stepIntents,
     cycleTasks: state.cycleTasks,
     corpses: state.corpses,
-    cycleKillUsed: true,
+    cycleKillUsed: state.cycleKillUsed,
     devilStalkBlockedNextStep: false,
     incineratorUsedThisCycle: state.incineratorUsedThisCycle,
     devilStepHistory: state.devilStepHistory,
@@ -734,19 +801,45 @@ export function advanceFromRoamingPause(
     previousStepSoloRooms: state.previousStepSoloRooms,
     activeBlackoutNodeIds: state.activeBlackoutNodeIds,
     abandonedAnomalies: abandoned.anomalies,
-    missingNotices,
+    missingNotices: [],
     rng,
     unknownSilhouetteLabel: options.unknownSilhouetteLabel
   });
 
-  // Everyone alive returns to `f1_courtroom`
+  // Apply pre-return kills & return survivors to `f1_courtroom`
   const nextPlayers: Record<string, PlayerState> = { ...state.players };
+  const killByVictim = new Map(forcedReturnResult.kills.map((k) => [k.victimId, k]));
   for (const pid of state.playerOrder) {
     const p = nextPlayers[pid]!;
-    if (p.alive && !p.spectator) {
+    if (!p.alive || p.spectator) continue;
+    const kill = killByVictim.get(pid);
+    if (kill) {
+      nextPlayers[pid] = {
+        ...p,
+        alive: false,
+        currentRoom: kill.roomId,
+        deathCycle: state.cycle,
+        deathStep: state.step,
+        deathCause: 'devil_kill'
+      };
+    } else {
       nextPlayers[pid] = { ...p, currentRoom: map.hubNodeId };
     }
   }
+
+  const finalCorpses = forcedReturnResult.nextCorpses;
+  const combinedDiscoveries = [
+    ...discoveredThisStep,
+    ...forcedReturnResult.corpseDiscoveries
+  ];
+  const finalMissingNotices: MissingPlayerNotice[] = finalCorpses
+    .filter((c) => !c.discovered)
+    .map((c) => ({
+      corpseId: c.id,
+      victimId: c.victimId,
+      victimName: c.victimName,
+      lastFloor: c.floor
+    }));
 
   const tasksCompletedThisCycle = Object.values(state.cycleTasks).filter((t) => t.completed).length;
   const mergedBlackout = [
@@ -755,9 +848,9 @@ export function advanceFromRoamingPause(
 
   const cycleReport: CycleReport = {
     cycle: state.cycle,
-    trigger: discoveredThisStep.length > 0 ? 'corpse_discovered' : 'steps_completed',
-    corpseDiscoveries: discoveredThisStep,
-    missingNotices,
+    trigger: combinedDiscoveries.length > 0 ? 'corpse_discovered' : 'steps_completed',
+    corpseDiscoveries: combinedDiscoveries,
+    missingNotices: finalMissingNotices,
     abandonedAnomalies: abandoned.anomalies,
     tasksCompletedThisCycle,
     forcedReturnResult
@@ -767,6 +860,8 @@ export function advanceFromRoamingPause(
     ...state,
     phase: 'DAY_REPORT',
     players: nextPlayers,
+    corpses: finalCorpses,
+    cycleKillUsed: state.cycleKillUsed || forcedReturnResult.kills.length > 0,
     activeBlackoutNodeIds: mergedBlackout,
     lastStepResult: forcedReturnResult,
     lastCycleReport: cycleReport,

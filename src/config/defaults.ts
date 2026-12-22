@@ -6,6 +6,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   roamingStepsPerCycle: 3,
   roamingStepDurationSeconds: 25,
   roamingStepPauseSeconds: 4,
+  returnPrepPauseSeconds: 10,
   briefingDurationSeconds: 300,
   dayReportDurationSeconds: 10,
   discussionVoteDurationSeconds: 180,

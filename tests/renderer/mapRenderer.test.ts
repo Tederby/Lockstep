@@ -37,18 +37,18 @@ describe('Diegetic 3-Floor Folio Renderer & Event Cards (v2)', () => {
       g1: makePlayer('g1', 'Alya', 'civilian', 'f1_courtroom'),
       g2: makePlayer('g2', 'Bima', 'civilian', 'f1_courtyard'),
       v1: makePlayer('v1', 'Citra', 'civilian', 'f2_library'),
-      d1: makePlayer('d1', 'Eka', 'devil', 'b1f_cell_block')
+      d1: makePlayer('d1', 'Eka', 'devil', 'f2_library')
     };
     const intents: Record<string, StepIntent> = {
       g1: { playerId: 'g1', destinationRoomId: 'f1_lounge' },
       g2: { playerId: 'g2', destinationRoomId: 'STAY' },
       v1: { playerId: 'v1', destinationRoomId: 'STAY' },
-      d1: { playerId: 'd1', destinationRoomId: 'f2_library', devilMode: 'ambush' }
+      d1: { playerId: 'd1', destinationRoomId: 'b1f_cell_block', killTargetId: 'v1' }
     };
 
     const sim = simulateRoamingStep({
       cycle: 1,
-      step: 1,
+      step: 2,
       map,
       players,
       playerOrder: Object.keys(players),
