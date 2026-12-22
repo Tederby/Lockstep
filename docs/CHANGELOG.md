@@ -1,5 +1,13 @@
 # Lockstep — Changelog
 
+## 2026-12-22 — Authentic 3-Floor Manosaba Map, Explicit/Implicit PFP Clues & Diegetic Folio Renderer
+- **Assets & Visual Style Rule:** Cropped all 3 textless Manosaba floorplans identically (`1050×496`) into `assets/maps/{b1f,1f,2f}.png` and added Diegetic Gothic Investigation visual rules to `.agents/rules/visual-style.md`.
+- **3-Floor + Surround Graph (`src/config/map.json`, `mapLoader.ts`):** Migrated from the 9-node prototype to the authentic 32-node / 24-selectable-room Manosaba topology (B1F, 1F, Exterior/Surround including Front Yard, Warehouse, Sunroom, and 3 Guesthouse rooms, plus 2F) with exact doorway waypoints, staircases, `doorSightRoomIds`, and indoor-only `wallAdjacentRoomIds`.
+- **Explicit vs. Implicit Clues (`src/engine/`):** Added `door_sight` Explicit clues (PFP + Name) and indoor-only `wall_audio` Implicit clues (blank silhouette PFP without name, stacked `×N` for 2+ occupants behind solid walls), plus Explicit vs. Implicit witness distinction on Evil Tactical Intel.
+- **Diegetic 3-Floor Folio Renderer (`src/renderer/`):** Rebuilt `baseMap.ts` and `mapRenderer.ts` as a single `1280×968` aged-parchment composite folio (Option B) with code-rendered serif room labels, sketched ink routes, brass stair stamps, pre-fetched Discord PFP clips (`avatarCache.ts`), blank silhouette icons, and WebP export (`79–84 KB`).
+- **Discord Integration (`src/discord/`):** Pre-fetch player avatars at `startMatch`, serve `.webp` attachments, restrict Standby Room dropdown to the 24 selectable rooms, split Analyst Room/Player menus cleanly, and format Explicit/Implicit morning logs.
+- **Verification:** `npm run typecheck`, `npm run build`, `npm test` (8 suites, 23/23 passing), `npm run test:balance`, and `npm run test:render` (`public.webp` 79.1 KB, `good_player.webp` 80.6 KB, `evil_cheatsheet.webp` 83.9 KB).
+
 ## 2026-12-22 — Concurrency Hardening, Discord Test Coverage, Multi-Killer Rotation & Balance Telemetry
 - **Discord Concurrency & 3s Deadline (`src/discord/`):** Added immediate `deferUpdate()` before heavy transitions on `NIGHT_SUBMIT` and `VOTE_SELECT`, rejected stale Night panel clicks outside Night phase, serialized & coalesced concurrent `refreshDashboard()` edits per guild, guarded intent/vote mutations during `session.transitioning`, and surfaced failed VC mute display names on the Dashboard embed.
 - **Discord Test Suites (`tests/discord/`):** Added `voiceManager.test.ts`, `gameController.test.ts` (fake timers, lifecycle, pre-render ordering, late spectator auto-mute, coalesced refreshes), and `interactions.test.ts` (`deferUpdate` ordering, stale panel rejection, RAM cache reads). Total suite expanded to 8 files, 23/23 passing.

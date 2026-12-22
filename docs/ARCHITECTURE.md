@@ -30,9 +30,9 @@ lockstep/
   - Consumes `MapDefinition`, `GameConfig`, player roster, and night intents; produces immutable/deterministic state transitions, tick timelines, collision encounters, asymmetric intel payloads, and `GameResult`.
   - All randomness is injected via a seeded Mulberry32 PRNG (`src/engine/rng.ts`).
 - **`src/renderer/`**
-  - Consumes `MapDefinition` and `NightSimulationResult` / `AsymmetricIntel` from `src/engine/`.
-  - Generates a dark-blueprint fallback canvas when `assets/map-base.png` is absent, applies ~35% dim contrast layer, and composites vector paths, tick badges, encounter dots, witness halos, and safe alibi zones.
-  - Stores rendered PNG `Buffer` instances inside `RoundRenderCache` (`Map<string, Buffer>`).
+  - Consumes `MapDefinition`, `NightSimulationResult`, and `AvatarCache` (pre-fetched Discord avatars at match start).
+  - Composites all three cropped textless Manosaba floorplan assets (`assets/maps/{1f,b1f,2f}.png`, identical `1050x496`) into a single `1280x968` **Diegetic Gothic Investigation Folio** (Option B: 1F top hero panel + B1F bottom-left + 2F bottom-right) with dynamically code-drawn serif room labels, sketched ink routes, staircase transition stamps, circular vintage-tinted Discord PFP+Name Explicit clues, and blank silhouette Implicit audio clues.
+  - Encodes compact WebP buffers (`~80 KB`, well below the `450 KB` mobile target) into `RoundRenderCache` (`Map<string, Buffer>`).
 - **`src/discord/`**
   - Thin orchestration and presentation layer over `src/engine/` and `src/renderer/`.
   - Owns Discord Gateway events, slash commands, permissions, Voice Channel mute/registration sync, Private Thread lifecycle, and Single-Message Dashboard rendering.
@@ -78,7 +78,7 @@ lockstep/
 
 ## 5. Core Data Schemas
 
-- **`MapDefinition`:** `width`, `height`, `hubNodeId`, `nodes: MapNode[]` (`id`, `name`, `shortLabel`, `x`, `y`, `wing`), `edges: MapEdge[]` (`from`, `to`).
+- **`MapDefinition`:** `width`, `height`, `hubNodeId`, `floorAssets` (`B1F`, `1F`, `2F`), `nodes: MapNode[]` (`id`, `name`, `shortLabel`, `floor`, `x`, `y`, `wing`, `selectable`, `isOutdoor`, `doorSightRoomIds`, `wallAdjacentRoomIds`), `edges: MapEdge[]` (`from`, `to`, `isStairs`, `waypoints`).
 - **`GamePhase`:** `'LOBBY' | 'NIGHT_PREP' | 'NIGHT_ACTION' | 'DAY_REPORT' | 'DISCUSSION_VOTE' | 'GAME_OVER'`.
 - **`PlayerState`:** `id`, `displayName`, `alive`, `spectator`, `role`, `faction`, `currentRoom`, `lastProtectedTargetId`, `deathRound`, `deathCause`.
 - **`NightIntent`:** `playerId`, `standbyRoomId`, `performTask`, `killTargetId`, `protectTargetId`, `inspectMode` (`'room' | 'player'`), `inspectTargetId`.

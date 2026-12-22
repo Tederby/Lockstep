@@ -12,16 +12,16 @@
   - Saat `LOBBY`, pengguna yang masuk VC otomatis terdaftar sebagai pemain aktif (atau bisa toggle Mode Penonton).
   - Saat `NIGHT`, semua peserta VC di-mute otomatis; saat `DAY`, hanya pemain hidup yang di-unmute (pemain gugur & penonton yang baru masuk tetap di-mute).
   - Pemulihan unmute otomatis saat permainan selesai, dihentikan, atau bot menerima `SIGINT`/`SIGTERM`.
-- **Simulasi Graf & Discrete-Tick Deterministik (`src/engine/`):**
-  - 9 ruangan Prison Manor dengan persimpangan alami (*chokepoints*: `Lift Ruang Sidang` & `Koridor Utama`).
-  - Deteksi pertemuan ganda: **Same-Node Collision** (di ruangan sama) dan **Edge-Swap Collision** (papasan berlawanan arah di koridor).
-  - Mitigasi *rush hour* (stagger keberangkatan Malam 1; Malam 2+ berangkat dari ruang standby malam sebelumnya).
-  - **Target-Intercept Kill:** Pelaku berjalan fisik melintasi graf ke ruang tujuan target sebelum menuju ruang alibi sehingga saksi di sepanjang jalur dapat melihatnya.
-- **Selective Tasks & Amber Flags:** Hanya 40%–60% pemain kubu baik yang mendapat tugas tiap malam (menjaga *plausible deniability*). Tugas yang diabaikan tidak pernah membocorkan pelaku secara langsung, melainkan memicu **Sector Blackout** pada malam berikutnya (siluet `Sosok Tak Dikenal`).
-- **Peta Asimetris Pre-Rendered (`@napi-rs/canvas`):** Seluruh buffer PNG (`< 450 KB`) dirender ke RAM saat transisi `Malam -> Pagi` sebelum mic dibuka sehingga tombol `Lihat Peta & Log Pagi` merespons instan jauh di bawah batas 3 detik Discord:
-  1. **Peta Publik:** Lokasi TKP korban & indikator Anomali/Blackout tanpa rute pemain.
-  2. **Peta Pribadi Kubu Baik:** Rute panah neon, badge tick (`T0..TN`), dan titik perpapasan.
-  3. **Peta Taktis Pelaku (*Cheat Sheet*):** Rute asli + posisi rekan, **Halo Saksi Merah** (hanya pemain baik hidup yang benar-benar melihatmu), dan **Zona Alibi Hijau** (ruangan & koridor dengan 0 pengunjung semalam).
+- **Simulasi Graf 3 Lantai Asli Manosaba & Discrete-Tick Deterministik (`src/engine/`):**
+  - 32 node / 24 ruangan aktif lintas **B1F** (`Blok Sel`, `Insinerator`, `Sel Isolasi`), **Lantai 1** (`Lobi Utama`, `Lounge`, `R. Tamu`, `Klinik`, `Gudang Kecil`, `WWC`, `Halaman Dalam`, `R. Mandi`, `R. Makan`, `Dapur`, `R. Sidang`), **Area Luar** (`Halaman Depan`, `Gudang Luar`, `Sunroom`, `R. Api`, `R. Air`, `R. Tanah`), dan **Lantai 2** (`Aula 2F`, `R. Rekreasi`, `Atelier Noa`, `Perpustakaan`) terhubung lewat pintu, koridor keliling, dan 2 tangga antar-lantai.
+  - Jalur selalu dihitung otomatis menggunakan rute terpendek (BFS).
+  - **2 Jenis Clue:** **Eksplisit (*Terlihat*)** saat berpapasan atau melewati depan pintu ruangan (menampilkan **PFP Discord + Nama**), dan **Implisit (*Terdengar*)** khusus di dalam ruangan saat melewati koridor balik dinding tanpa pintu atau sektor Blackout (menampilkan **PFP siluet kosongan tanpa nama**, bertumpuk `×N` bila ada $\ge 2$ orang).
+  - **Target-Intercept Kill:** Pelaku berjalan fisik melintasi graf ke ruang tujuan target sebelum menuju ruang alibi sehingga saksi di sepanjang jalur dapat melihat atau mendengarnya.
+- **Selective Tasks & Amber Flags:** Hanya 40%–60% pemain kubu baik yang mendapat tugas tiap malam (menjaga *plausible deniability*). Tugas yang diabaikan tidak pernah membocorkan pelaku secara langsung, melainkan memicu **Sector Blackout** pada malam berikutnya.
+- **Peta Folio 3 Lantai Diegetic Pre-Rendered (`@napi-rs/canvas`, WebP `< 100 KB`):** Seluruh buffer WebP bergaya *Diegetic Ink-on-Parchment* (3 lantai dalam 1 lembar investigasi, label ruangan dirender dinamis lewat kode di atas denah `assets/maps/{b1f,1f,2f}.png`, PFP Discord di-pre-fetch sekali saat game dimulai) dirender ke RAM saat transisi `Malam -> Pagi`:
+  1. **Peta Publik:** Lokasi TKP silang tinta merah (`×`) & arsiran Anomali/Blackout tanpa rute pemain.
+  2. **Peta Pribadi Kubu Baik:** Rute tinta merah tua + stempel tangga antar-lantai + PFP & Nama (Eksplisit) + siluet PFP kosongan (Implisit).
+  3. **Peta Taktis Pelaku (*Cheat Sheet*):** Rute asli + posisi rekan, sapuan tinta merah saksi langsung vs kuning pudar saksi pendengaran, dan sapuan hijau verdigris pudar **Zona Alibi Aman** (ruangan dengan 0 pengunjung semalam).
 - **4 Peran Inti Themeable (Non-Hardcoded):** Default tema `Lockstep — Prison Manor` (`Tahanan`, `Pelaku`, `Pengamat`, `Pengawal`) dan tema cadangan `Bangsal Abu` (`Pasien`, `Penyusup`, `Detektif`, `Medis`) yang dikonfigurasi penuh di `src/config/themes.ts`.
 
 ---
@@ -109,7 +109,7 @@ npm run typecheck
 # Jalankan seluruh unit test deterministik (Vitest)
 npm test
 
-# Hasilkan sample PNG ke tmp-renders/ (public.png, good_player.png, evil_cheatsheet.png)
+# Hasilkan sample folio WebP ke tmp-renders/ (public.webp, good_player.webp, evil_cheatsheet.webp)
 npm run test:render
 
 # Jalankan simulasi Monte Carlo (500 malam/cohort) untuk metrik balance spasial 6/8/10 pemain
