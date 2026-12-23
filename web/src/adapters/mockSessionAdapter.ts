@@ -14,6 +14,7 @@ import type {
   RoomGimmickDef,
   SubmitStepIntentInput,
   WebClueLogEntry,
+  WebCycleStepSnapshot,
   WebDetectedActorSpan,
   WebLastSeenTrail,
   WebSessionSnapshot,
@@ -124,6 +125,7 @@ export class MockSessionAdapter implements ClientSessionAdapter {
   private bots: MockBot[] = INITIAL_BOTS.map((b) => ({ ...b }));
   private blackoutRooms = new Set<string>();
   private completedTasks = new Set<string>();
+  private cycleStepSnapshots: WebCycleStepSnapshot[] = [];
   private readonly highRiskTasks = ['f2_library', 'b1f_incinerator'];
   private phaseEndsAtUnix = Math.floor(Date.now() / 1000) + 25;
 
@@ -171,6 +173,7 @@ export class MockSessionAdapter implements ClientSessionAdapter {
     this.bots = INITIAL_BOTS.map((b) => ({ ...b, roomId: this.mapIndex.map.hubNodeId }));
     this.blackoutRooms.clear();
     this.completedTasks.clear();
+    this.cycleStepSnapshots = [];
     this.phaseEndsAtUnix = Math.floor(Date.now() / 1000) + 25;
     this.emitSnapshot();
   }
@@ -180,6 +183,7 @@ export class MockSessionAdapter implements ClientSessionAdapter {
     this.step = 1;
     this.phase = 'ROAMING_STEP';
     this.playerRoomId = this.mapIndex.map.hubNodeId;
+    this.cycleStepSnapshots = [];
     for (const b of this.bots) b.roomId = this.mapIndex.map.hubNodeId;
     this.phaseEndsAtUnix = Math.floor(Date.now() / 1000) + 25;
     this.events?.onMessage({
@@ -202,6 +206,23 @@ export class MockSessionAdapter implements ClientSessionAdapter {
 
   public castVote(_targetId: string): void {
     this.advanceMockCycle();
+  }
+
+  public sendGraveyardChat(text: string): void {
+    const clean = text.trim().slice(0, 300);
+    if (!clean) return;
+    this.events?.onMessage({
+      type: 'CHAT_MESSAGE',
+      payload: {
+        id: `mock_chat_${Date.now()}`,
+        channel: 'graveyard',
+        senderId: 'self_preview',
+        senderName: 'Kamu',
+        source: 'pwa',
+        text: clean,
+        timestampMs: Date.now()
+      }
+    });
   }
 
   public submitStepIntent(input: SubmitStepIntentInput): void {
@@ -435,6 +456,16 @@ export class MockSessionAdapter implements ClientSessionAdapter {
       });
     }
 
+    this.cycleStepSnapshots.push({
+      step: finishedStep,
+      isForcedReturn: false,
+      viewerPath: [...viewerPath],
+      viewerEndRoomId: targetRoomId,
+      lastSeenTrails: [...lastSeenTrails],
+      clueLogs: [...clueLogs],
+      ...(gimmickSummary ? { gimmickSummary } : {})
+    });
+
     if (this.step >= this.maxSteps) {
       this.phase = 'DISCUSSION_VOTE';
     } else {
@@ -536,6 +567,10 @@ export class MockSessionAdapter implements ClientSessionAdapter {
       isManualDevTest: false,
       activeBlackoutNodeIds: [...this.blackoutRooms],
       discoveredCorpses: [],
+      canViewOmniscient: false,
+      ...(this.phase === 'DISCUSSION_VOTE' && this.cycleStepSnapshots.length > 0
+        ? { cycleStepSnapshots: [...this.cycleStepSnapshots] }
+        : {}),
       players: [
         {
           id: 'self_preview',
@@ -586,6 +621,8 @@ export class MockSessionAdapter implements ClientSessionAdapter {
                 stalkBlockedNextStep: false,
                 highRiskTaskRoomIds: this.highRiskTasks.filter((id) => !this.completedTasks.has(id)),
                 previousStepSoloRooms: ['f2_library'],
+                safeAlibiRoomIds: ['f1_parlor', 'f1_dining_hall'],
+                witnessAlerts: [],
                 teammates: [],
                 killableTargets: visibleRoommates.map((r) => ({ id: r.id, displayName: r.displayName }))
               }

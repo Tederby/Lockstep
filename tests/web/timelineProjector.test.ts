@@ -174,4 +174,93 @@ describe('timelineProjector (Strict Anti-Cheat Snapshot & Playback Projection)',
     );
     expect(disabledSnap.self.stepRecommendations).toBeUndefined();
   });
+
+  it('exposes avatarUrl only on explicit sightings and strictly enforces spectatorMapMode', () => {
+    const { map, state } = createActiveRoamingGame();
+    const avatarUrls = new Map([
+      ['civ1', 'https://cdn.discordapp.com/avatars/1/a.png'],
+      ['civ2', 'https://cdn.discordapp.com/avatars/2/b.png'],
+      ['civ3', 'https://cdn.discordapp.com/avatars/3/c.png']
+    ]);
+
+    // Step 2: civ1 stays in f1_dining_hall, civ2 stays in f1_courtroom (wall-only audio!)
+    let s = {
+      ...state,
+      step: 2,
+      config: { ...state.config, spectatorMapMode: 'dead_only' as const },
+      players: {
+        ...state.players,
+        civ1: { ...state.players['civ1']!, currentRoom: 'f1_dining_hall' },
+        civ2: { ...state.players['civ2']!, currentRoom: 'f1_courtroom' },
+        civ3: { ...state.players['civ3']!, alive: false, deathCycle: 1, currentRoom: 'b1f_disciplinary' },
+        dev1: { ...state.players['dev1']!, currentRoom: 'f2_recreation' }
+      }
+    };
+    s = submitStepIntent(s, { playerId: 'civ1', destinationRoomId: 'STAY' }, map);
+    s = submitStepIntent(s, { playerId: 'civ2', destinationRoomId: 'STAY' }, map);
+    s = submitStepIntent(s, { playerId: 'dev1', destinationRoomId: 'STAY' }, map);
+
+    const { state: afterState, stepResult } = resolveCurrentRoamingStep(s, map);
+
+    // Alive civilian sees wall audio only with NO avatarUrl leaked
+    const civProjected = projectStepForPlayer(map, afterState, stepResult, 'civ1', {
+      guildId: 'g1',
+      avatarUrls
+    });
+    for (const span of civProjected.timeline.detectedActors) {
+      expect(span.avatarUrl).toBeUndefined();
+    }
+    expect(civProjected.finalized.snapshot.canViewOmniscient).toBe(false);
+    expect(civProjected.finalized.snapshot.spectatorIntel).toBeUndefined();
+
+    // Dead player in dead_only mode gets full omniscient view with avatarUrls
+    const deadSnap = projectSessionSnapshot(map, afterState, 'civ3', {
+      guildId: 'g1',
+      avatarUrls
+    });
+    expect(deadSnap.canViewOmniscient).toBe(true);
+    expect(deadSnap.spectatorIntel?.actors.length).toBe(4);
+    expect(deadSnap.spectatorIntel?.actors.find((a) => a.id === 'civ2')?.avatarUrl).toBe(
+      'https://cdn.discordapp.com/avatars/2/b.png'
+    );
+
+    // Dead player in 'off' mode gets ZERO spectatorIntel
+    const offSnap = projectSessionSnapshot(
+      map,
+      { ...afterState, config: { ...afterState.config, spectatorMapMode: 'off' } },
+      'civ3',
+      { guildId: 'g1', avatarUrls }
+    );
+    expect(offSnap.canViewOmniscient).toBe(false);
+    expect(offSnap.spectatorIntel).toBeUndefined();
+  });
+
+  it('populates cycleStepSnapshots during DAY_REPORT and DISCUSSION_VOTE', () => {
+    const { map, state } = createActiveRoamingGame();
+    let s = {
+      ...state,
+      step: 2,
+      players: {
+        ...state.players,
+        civ1: { ...state.players['civ1']!, currentRoom: 'f1_lounge' },
+        civ2: { ...state.players['civ2']!, currentRoom: 'f1_parlor' },
+        civ3: { ...state.players['civ3']!, currentRoom: 'b1f_cell_block' },
+        dev1: { ...state.players['dev1']!, currentRoom: 'f2_library' }
+      }
+    };
+    s = submitStepIntent(s, { playerId: 'civ1', destinationRoomId: 'f1_parlor' }, map);
+    s = submitStepIntent(s, { playerId: 'civ2', destinationRoomId: 'f1_lounge' }, map);
+    s = submitStepIntent(s, { playerId: 'civ3', destinationRoomId: 'STAY' }, map);
+    s = submitStepIntent(s, { playerId: 'dev1', destinationRoomId: 'STAY' }, map);
+    const step2 = resolveCurrentRoamingStep(s, map);
+
+    const meetingState = { ...step2.state, phase: 'DISCUSSION_VOTE' as const };
+    const snap = projectSessionSnapshot(map, meetingState, 'civ1', {
+      guildId: 'g1',
+      cycleStepResults: [step2.stepResult]
+    });
+    expect(snap.cycleStepSnapshots?.length).toBe(1);
+    expect(snap.cycleStepSnapshots?.[0]?.step).toBe(2);
+    expect(snap.cycleStepSnapshots?.[0]?.viewerPath.length).toBeGreaterThan(1);
+  });
 });

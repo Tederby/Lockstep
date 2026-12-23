@@ -8,7 +8,8 @@ Panduan kontribusi teknis untuk **kontributor manusia** dan **AI Agent Harness**
 
 ### Untuk Kontributor Manusia
 1. Pastikan **Node.js LTS** (`v24.15.0` terverifikasi) dan `npm` tersedia.
-2. Install dependency root dan frontend:
+2. Pada Discord Developer Portal, aktifkan **Server Members Intent** dan **Message Content Intent** (diperlukan agar bot dapat meneruskan pesan thread `Makam — Ruang Arwah` ke tab chat `👻 Arwah` di PWA secara 2 arah).
+3. Install dependency root dan frontend:
    ```powershell
    npm install
    npm --prefix web install

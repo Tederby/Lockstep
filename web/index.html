@@ -19,7 +19,7 @@
       <div class="brand-block">
         <div class="wax-emblem" aria-hidden="true">L</div>
         <div class="brand-text">
-          <div class="brand-title">LOCKSTEP • MANOR</div>
+          <div class="brand-title">LOCKSTEP<span class="hide-sm"> • MANOR</span></div>
           <div class="phase-sub">
             <span class="phase-dot" id="phaseDot"></span>
             <span id="phaseLabel">MENGHUBUNGKAN...</span>
@@ -31,13 +31,13 @@
       <div class="topbar-controls">
         <span class="conn-pill" id="connPill">Menghubungkan</span>
         <button type="button" class="ink-btn active-good" id="roleBadgeBtn" title="Peran aktif (klik untuk simulasi di mode Preview)">
-          <span id="roleIcon">🛡️</span><span id="roleText">Tahanan</span>
+          <span id="roleIcon">🛡️</span><span id="roleText" class="hide-xs">Tahanan</span>
         </button>
         <button type="button" class="ink-btn" id="sfxToggleBtn" title="Aktifkan/Matikan SFX Papan Lokal">
-          <span id="sfxIcon">🔊</span><span class="hide-xs">SFX</span>
+          <span id="sfxIcon">🔊</span><span class="hide-sm">SFX</span>
         </button>
         <button type="button" class="ink-btn" id="resetBtn" title="Mulai Ulang Preview" style="display:none">
-          <span id="resetLabel">↺</span><span class="hide-xs">Reset</span>
+          <span id="resetLabel">↺</span><span class="hide-sm">Reset</span>
         </button>
       </div>
     </header>
@@ -46,29 +46,36 @@
       <div class="timer-fill" id="timerFill"></div>
     </div>
 
+    <div class="objective-strip" id="objectiveStrip">
+      <span class="obj-strip-text" id="objectiveStripText">Menunggu sinkronisasi sesi...</span>
+      <span class="obj-strip-count" id="objectiveStripCount"></span>
+    </div>
+
     <main class="main-grid">
       <section class="board-column">
         <div class="floor-bar">
           <div class="floor-tabs" role="tablist" aria-label="Pilih Lantai">
             <button type="button" class="floor-tab active" data-floor="1F" id="tab-1F" role="tab" aria-selected="true">
-              1F • Utama <span class="tab-badge" id="badge-1F" style="display:none"></span>
+              1F<span class="hide-sm"> • Utama</span> <span class="tab-badge" id="badge-1F" style="display:none"></span>
             </button>
             <button type="button" class="floor-tab" data-floor="2F" id="tab-2F" role="tab" aria-selected="false">
-              2F • Atas <span class="tab-badge" id="badge-2F" style="display:none"></span>
+              2F<span class="hide-sm"> • Atas</span> <span class="tab-badge" id="badge-2F" style="display:none"></span>
             </button>
             <button type="button" class="floor-tab" data-floor="B1F" id="tab-B1F" role="tab" aria-selected="false">
-              B1F • Bawah <span class="tab-badge" id="badge-B1F" style="display:none"></span>
+              B1F<span class="hide-sm"> • Bawah</span> <span class="tab-badge" id="badge-B1F" style="display:none"></span>
             </button>
           </div>
           <div class="zoom-controls">
             <button type="button" class="trail-toggle-btn active" id="trailToggleBtn" title="Tampilkan/Sembunyikan panah jejak langkah terakhir">
-              <span>↗</span><span>Jejak</span>
+              <span>↗</span><span class="hide-xs">Jejak</span>
             </button>
             <button type="button" class="zoom-btn" id="zoomOutBtn" aria-label="Perkecil">−</button>
             <button type="button" class="zoom-btn" id="zoomResetBtn" aria-label="Reset Zoom">⌖</button>
             <button type="button" class="zoom-btn" id="zoomInBtn" aria-label="Perbesar">+</button>
           </div>
         </div>
+
+        <div class="meeting-step-bar" id="meetingStepBar" style="display:none" aria-label="Review Snapshot Langkah"></div>
 
         <div class="map-stage" id="mapStage">
           <div class="playback-banner" id="playbackBanner">
@@ -90,8 +97,9 @@
             <span class="sel-meta" id="selMeta">Siap</span>
           </div>
 
-          <div id="gimmickTargetBar" class="gimmick-target-bar" style="display:none"></div>
-          <div id="devilQuickBar" class="devil-quick-bar" style="display:none"></div>
+          <div id="gimmickTargetBar" class="quick-scroll-bar" style="display:none"></div>
+          <div id="devilQuickBar" class="quick-scroll-bar" style="display:none"></div>
+          <div id="quickVoteBar" class="quick-scroll-bar" style="display:none"></div>
 
           <div class="hud-buttons">
             <button type="button" class="btn-stay" id="stayBtn">🧍 Diam</button>
@@ -112,6 +120,9 @@
         <div class="dossier-tabs" role="tablist">
           <button type="button" data-go="log" class="on" role="tab">Log</button>
           <button type="button" data-go="who" role="tab">Tersangka</button>
+          <button type="button" data-go="chat" id="chatTabBtn" role="tab" style="display:none">
+            👻 Arwah<span class="tab-unread" id="chatUnreadDot" style="display:none"></span>
+          </button>
           <button type="button" data-go="info" role="tab">Info</button>
         </div>
 
@@ -122,8 +133,34 @@
           </div>
 
           <div class="dossier-card" data-tab="who">
-            <h4>Papan Tersangka</h4>
+            <h4>Papan Tersangka &amp; Status</h4>
             <div id="suspectList"></div>
+          </div>
+
+          <div class="chat-panel" data-tab="chat">
+            <div class="chat-note">🕯️ Chat 2 arah khusus arwah &amp; penonton (terhubung ke thread Discord).</div>
+            <div class="chat-feed" id="chatFeed"></div>
+            <form class="chat-form" id="chatForm">
+              <input
+                type="text"
+                id="chatInput"
+                class="chat-input"
+                maxlength="300"
+                autocomplete="off"
+                placeholder="Tulis pesan ke Ruang Arwah..."
+              />
+              <button type="submit" class="chat-send-btn">Kirim</button>
+            </form>
+          </div>
+
+          <div class="dossier-card" id="phaseSummaryCard" data-tab="info" style="display:none">
+            <h4 id="phaseSummaryHeading">Ringkasan Sidang</h4>
+            <div id="phaseSummaryBody" class="objective-text"></div>
+          </div>
+
+          <div class="dossier-card" id="advisorCard" data-tab="info" style="display:none">
+            <h4>💡 Saran Langkah Taktis</h4>
+            <div id="advisorList" class="advisor-list"></div>
           </div>
 
           <div class="dossier-card" id="voteCard" data-tab="info" style="display:none">
@@ -142,28 +179,20 @@
             <div id="devilInfoContent" class="objective-text"></div>
           </div>
 
-          <div class="dossier-card" id="phaseSummaryCard" data-tab="info" style="display:none">
-            <h4 id="phaseSummaryHeading">Ringkasan Sidang</h4>
-            <div id="phaseSummaryBody" class="objective-text"></div>
-          </div>
-
-          <div class="dossier-card" id="advisorCard" data-tab="info" style="display:none">
-            <h4>💡 Saran Langkah Taktis</h4>
-            <div id="advisorList" class="advisor-list"></div>
-          </div>
-
           <div class="dossier-card" data-tab="info">
-            <h4>Legenda Proximity &amp; Clue</h4>
+            <h4>Legenda Peta &amp; Indikator</h4>
             <div class="legend-strip">
-              <div class="legend-row"><span class="dot-swatch" style="background:var(--verdigris)"></span>Bidak &amp; Radius Pandang</div>
-              <div class="legend-row"><span class="dot-swatch" style="background:var(--crimson)"></span>Rute &amp; Tujuan</div>
-              <div class="legend-row"><span class="dot-swatch" style="background:var(--brass)"></span>Siluet Gerak (Intip Pintu)</div>
-              <div class="legend-row"><span class="dot-swatch" style="background:#5d4a38"></span>Riak Suara (Balik Tembok)</div>
+              <div class="legend-row"><span class="dot-swatch" style="background:var(--verdigris)"></span>Posisi / Tugas / Alibi</div>
+              <div class="legend-row"><span class="dot-swatch" style="background:var(--crimson)"></span>Rute / Solo / TKP</div>
+              <div class="legend-row"><span class="dot-swatch" style="background:var(--brass)"></span>Tugas Tinggi / Pintu</div>
+              <div class="legend-row"><span class="dot-swatch" style="background:#3a322c"></span>Blackout / Dinding</div>
             </div>
           </div>
         </div>
       </aside>
     </main>
+
+    <div class="feedback-toast" id="feedbackToast" role="status" aria-live="polite"></div>
 
     <div class="phase-modal-backdrop" id="phaseModal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="phaseModalTitle">
       <div class="phase-modal-card">
@@ -172,6 +201,21 @@
           <button type="button" class="dossier-close" id="phaseModalClose" style="display:inline-block">Tutup ✕</button>
         </div>
         <div id="phaseModalBody" class="phase-modal-body"></div>
+      </div>
+    </div>
+
+    <div class="phase-modal-backdrop" id="stoppedModal" style="display:none" role="alertdialog" aria-modal="true" aria-labelledby="stoppedModalTitle">
+      <div class="phase-modal-card">
+        <div class="phase-modal-header">
+          <h3 id="stoppedModalTitle">Sesi Berakhir</h3>
+        </div>
+        <div class="phase-modal-body">
+          <p id="stoppedModalText" style="margin:0"></p>
+          <div class="stopped-actions">
+            <button type="button" class="btn-stay" id="stoppedPreviewBtn">Mode Preview (?mock=1)</button>
+            <button type="button" class="btn-confirm" id="stoppedCloseBtn">Tutup</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

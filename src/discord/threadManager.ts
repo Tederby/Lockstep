@@ -27,6 +27,32 @@ export class PrivateThreadManager {
     return this.threadsByGuild.get(guildId)?.evilThread?.id ?? null;
   }
 
+  public getGraveyardThreadId(guildId: string): string | null {
+    return this.threadsByGuild.get(guildId)?.graveyardThread?.id ?? null;
+  }
+
+  public async sendGraveyardRelay(
+    guildId: string,
+    senderName: string,
+    text: string
+  ): Promise<boolean> {
+    const { graveyardThread } = this.getThreads(guildId);
+    if (!graveyardThread) return false;
+    try {
+      if (graveyardThread.archived) {
+        await graveyardThread.setArchived(false);
+      }
+      await graveyardThread.send({
+        content: `🕯️ **${senderName}:** ${text}`,
+        allowedMentions: { parse: [] }
+      });
+      return true;
+    } catch (err) {
+      console.error(`[threads] Failed to relay graveyard chat in guild ${guildId}:`, err);
+      return false;
+    }
+  }
+
   public async provisionForMatch(
     dashboardChannel: TextChannel,
     devilPlayerIds: string[],

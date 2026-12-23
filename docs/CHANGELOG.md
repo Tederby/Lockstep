@@ -1,5 +1,22 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — PWA Playtest Revamp: Smooth Routes, Discord PFPs, Full Spectator, 2-Way Graveyard Chat, Meeting Multi-Step Snapshots & Stop Handler
+- **Route Parity, Discord PFPs, Spectator & Meeting Snapshots (`src/web/protocol.ts`, `src/web/timelineProjector.ts`, `web/src/board/graph.ts`, `web/src/board/mapRenderer.ts`):**
+  - Ported `simplifyCorridorHairpins()` to both backend `timelineProjector.ts` and frontend `graph.ts` / `mapRenderer.ts`, matching Discord folio corridor routing, `Mulai` open ring, crimson teardrop `Akhir` pin, and `⇅ Ke XF` stair transfer pills.
+  - Added Discord `avatarUrl` tracking across `GameController` and `timelineProjector.ts` (strictly stripped on `door`/`wall` sightings) rendered via clipped SVG `<image>` tokens with monogram fallback and in the `Tersangka` list.
+  - Implemented full omniscient Spectator mode gated by `canViewSpectatorMap()` (`spectatorIntel` with all alive players' faction-tinted PFPs, Devil routes, discovered + hidden corpses, and High-Risk Task radar; zero leaks when `spectatorMapMode === 'off'`).
+  - Added Discord-parity room washes (`#blackout-hatch` pattern, Good Task brass/verdigris, Devil Radar/`Solo Lalu`/`Safe Alibi`, TKP/hidden corpse badges) and Devil teammate PFP markers.
+  - Added `cycleStepSnapshots` during `DAY_REPORT`/`DISCUSSION_VOTE`/`VOTE_RESULT` with the `#meetingStepBar` (`Semua | L1 | L2 | L3`) above the map that auto-hides upon returning to `ROAMING_STEP`.
+- **2-Way Graveyard Chat, `SESSION_STOPPED` & Dual-Stack Tunnel Fix (`src/discord/threadManager.ts`, `src/discord/gameController.ts`, `src/discord/bot.ts`, `src/discord/interactions.ts`, `src/web/webServer.ts`):**
+  - Added dead/spectator-only 2-way chat relaying between PWA tab `👻 Arwah` and Discord thread `Makam — Ruang Arwah` (`allowedMentions: { parse: [] }`, `GuildMessages` + `MessageContent` intents, strict alive-player block).
+  - Added `SESSION_STOPPED` event with explicit `reset`/`stopped`/`web_disabled` reason and full `#stoppedModal` overlay (stopping reconnect loops cleanly).
+  - Switched `LockstepWebServer` default listener to dual-stack (when `host` is omitted) to avoid Windows `cloudflared` IPv6 `[::1]` mismatch, added `localhost` warning on `OPEN_WEB_BOARD` when `WEB_FRONTEND_URL` is `https://`, and improved `bootstrap()` connection failure diagnostics.
+- **Mobile & Desktop UI/UX Revamp (`web/index.html`, `web/src/styles/theme.css`, `web/src/main.ts`, `web/src/adapters/*`):**
+  - Added persistent `#objectiveStrip` with live submission/vote counters, horizontal-scroll quick bars (`#gimmickTargetBar`, `#devilQuickBar`, `#quickVoteBar`), 4-tab Dossier (`Log | Tersangka | 👻 Arwah | Info`), `380px` desktop Dossier with hover room previews, lightweight transform/opacity toast (`#feedbackToast`), and compact `<= 860px` / `<= 520px` mobile spacing.
+- **Verification & Tests (`tests/web/timelineProjector.test.ts`, `tests/web/webServer.test.ts`, `CONTRIBUTING.md`):**
+  - Added tests for explicit-only `avatarUrl` + `spectatorMapMode` enforcement, `cycleStepSnapshots`, `SESSION_STOPPED`, and strict dead/spectator-only 2-way graveyard chat relay.
+  - `npm run typecheck`, `npm run build` (`dist/` + `web/dist/`), and `npm test` (**16 suites, 71/71 passing**) verified cleanly.
+
 ## 2026-12-23 — Web Companion Gameplay Parity, PWA Service Worker, E2E Server Tests & Contribution Docs
 - **Backend Step Advisor Projection & Server Helper (`src/web/protocol.ts`, `src/web/timelineProjector.ts`, `src/web/webServer.ts`):**
   - Added `WebStepRecommendation` DTO and projected zero-leak tactical recommendations via `getStepRecommendationsForPlayer()` on `WebPrivateSelf.stepRecommendations` when `stepAdvisorEnabled` is enabled during `BRIEFING_MEETING`, `ROAMING_STEP`, and Pre-Return `ROAMING_PAUSE`.

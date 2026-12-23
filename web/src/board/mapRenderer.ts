@@ -2,6 +2,7 @@ import { boardSfx } from '../audio/sfx';
 import type {
   FloorId,
   RoomGimmickDef,
+  WebCycleStepSnapshot,
   WebDetectedActorSpan,
   WebLastSeenTrail,
   WebPlaybackTimeline,
@@ -12,6 +13,7 @@ import type {
 import {
   buildActorPolylineTimeline,
   sampleActorPoseAt,
+  simplifyCorridorHairpins,
   type ClientMapIndex
 } from './graph';
 
@@ -34,6 +36,8 @@ const GIMMICK_ICONS: Record<string, string> = {
   sector_breaker_north: '⚡'
 };
 
+const STEP_REVIEW_COLORS = ['#8b2323', '#2a5c52', '#946b2d', '#4d4766'] as const;
+
 export interface BoardRenderState {
   snapshot: WebSessionSnapshot;
   activeFloor: FloorId;
@@ -43,6 +47,8 @@ export interface BoardRenderState {
   lastSeenTrails: WebLastSeenTrail[];
   showTrails: boolean;
   isPlayingBack: boolean;
+  meetingReviewSteps?: WebCycleStepSnapshot[];
+  selectedReviewStep?: number | 'all';
 }
 
 interface MountedPlaybackSpan {
@@ -88,6 +94,128 @@ function sampleSpanAt(span: WebDetectedActorSpan, u: number): WebVisibleKeyframe
   };
 }
 
+function createSharedDefs(defs: SVGDefsElement): void {
+  // Charcoal hatch pattern for Blackout rooms (matches Discord canvas folio!)
+  const pat = document.createElementNS(SVG_NS, 'pattern');
+  pat.setAttribute('id', 'blackout-hatch');
+  pat.setAttribute('width', '10');
+  pat.setAttribute('height', '10');
+  pat.setAttribute('patternUnits', 'userSpaceOnUse');
+  pat.setAttribute('patternTransform', 'rotate(45)');
+  const bg = document.createElementNS(SVG_NS, 'rect');
+  bg.setAttribute('width', '10');
+  bg.setAttribute('height', '10');
+  bg.setAttribute('fill', 'rgba(28, 22, 18, 0.42)');
+  pat.appendChild(bg);
+  const line = document.createElementNS(SVG_NS, 'line');
+  line.setAttribute('x1', '0');
+  line.setAttribute('y1', '0');
+  line.setAttribute('x2', '0');
+  line.setAttribute('y2', '10');
+  line.setAttribute('stroke', 'rgba(18, 14, 11, 0.52)');
+  line.setAttribute('stroke-width', '2');
+  pat.appendChild(line);
+  defs.appendChild(pat);
+
+  // Circular clip paths centered at (0,0) for Discord PFP tokens
+  for (const r of [11, 13, 14, 15]) {
+    const clip = document.createElementNS(SVG_NS, 'clipPath');
+    clip.setAttribute('id', `clip-pfp-${r}`);
+    const c = document.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', '0');
+    c.setAttribute('cy', '0');
+    c.setAttribute('r', String(r));
+    clip.appendChild(c);
+    defs.appendChild(clip);
+  }
+}
+
+function addArrowMarker(defs: SVGDefsElement, id: string, fillColor: string): void {
+  const marker = document.createElementNS(SVG_NS, 'marker');
+  marker.setAttribute('id', id);
+  marker.setAttribute('viewBox', '0 0 10 10');
+  marker.setAttribute('refX', '8');
+  marker.setAttribute('refY', '5');
+  marker.setAttribute('markerWidth', '6.5');
+  marker.setAttribute('markerHeight', '6.5');
+  marker.setAttribute('orient', 'auto-start-reverse');
+  const poly = document.createElementNS(SVG_NS, 'path');
+  poly.setAttribute('d', 'M 0 1 L 9 5 L 0 9 z');
+  poly.setAttribute('fill', fillColor);
+  marker.appendChild(poly);
+  defs.appendChild(marker);
+}
+
+/**
+ * Draws a circular avatar token at (cx, cy) with monogram fallback underneath
+ * the clipped Discord PFP `<image>` for instant crisp rendering on mobile.
+ */
+function appendAvatarToken(
+  parent: SVGElement,
+  cx: number,
+  cy: number,
+  r: 11 | 13 | 14 | 15,
+  opts: {
+    fill: string;
+    stroke: string;
+    strokeWidth: number;
+    initials: string;
+    avatarUrl?: string;
+    label?: string;
+    labelOffsetY?: number;
+  }
+): SVGGElement {
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('transform', `translate(${cx.toFixed(1)}, ${cy.toFixed(1)})`);
+
+  const base = document.createElementNS(SVG_NS, 'circle');
+  base.setAttribute('r', String(r));
+  base.setAttribute('fill', opts.fill);
+  g.appendChild(base);
+
+  const ini = document.createElementNS(SVG_NS, 'text');
+  ini.setAttribute('y', String(r >= 14 ? 4 : 3.5));
+  ini.setAttribute('text-anchor', 'middle');
+  ini.setAttribute('font-size', r >= 14 ? '10' : '8.5');
+  ini.setAttribute('font-weight', '700');
+  ini.setAttribute('fill', '#fbf2e1');
+  ini.textContent = opts.initials.slice(0, 2);
+  g.appendChild(ini);
+
+  if (opts.avatarUrl) {
+    const img = document.createElementNS(SVG_NS, 'image');
+    img.setAttribute('href', opts.avatarUrl);
+    img.setAttribute('x', String(-r));
+    img.setAttribute('y', String(-r));
+    img.setAttribute('width', String(r * 2));
+    img.setAttribute('height', String(r * 2));
+    img.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+    img.setAttribute('clip-path', `url(#clip-pfp-${r})`);
+    img.addEventListener('error', () => {
+      img.remove();
+    });
+    g.appendChild(img);
+  }
+
+  const ring = document.createElementNS(SVG_NS, 'circle');
+  ring.setAttribute('r', String(r));
+  ring.setAttribute('fill', 'none');
+  ring.setAttribute('stroke', opts.stroke);
+  ring.setAttribute('stroke-width', String(opts.strokeWidth));
+  g.appendChild(ring);
+
+  if (opts.label) {
+    const lbl = document.createElementNS(SVG_NS, 'text');
+    lbl.setAttribute('y', String(opts.labelOffsetY ?? -(r + 5)));
+    lbl.setAttribute('class', 'room-label');
+    lbl.textContent = opts.label;
+    g.appendChild(lbl);
+  }
+
+  parent.appendChild(g);
+  return g;
+}
+
 export class InteractiveMapRenderer {
   private readonly gimmickByRoom = new Map<string, RoomGimmickDef>();
   private rafId: number | null = null;
@@ -98,7 +226,8 @@ export class InteractiveMapRenderer {
     private readonly floorImgEl: HTMLImageElement,
     private readonly svgEl: SVGSVGElement,
     private readonly onSelectRoom: (roomId: string) => void,
-    private readonly assetBaseUrl = '.'
+    private readonly assetBaseUrl = '.',
+    private readonly onHoverRoom?: (roomId: string | null) => void
   ) {
     for (const g of gimmicks) {
       this.gimmickByRoom.set(g.roomId, g);
@@ -123,28 +252,59 @@ export class InteractiveMapRenderer {
 
     this.svgEl.innerHTML = '';
 
+    const defs = document.createElementNS(SVG_NS, 'defs');
+    createSharedDefs(defs);
+    addArrowMarker(defs, 'arr-door', '#946b2d');
+    this.svgEl.appendChild(defs);
+
     const { snapshot } = view;
     const isDevil = snapshot.self.role === 'devil';
+    const spec = snapshot.spectatorIntel;
     const blackoutSet = new Set(snapshot.activeBlackoutNodeIds);
-    const corpseRooms = new Set(snapshot.discoveredCorpses.map((c) => c.roomId));
-    const taskHighlightRooms = new Set<string>();
-    if (snapshot.self.currentTask && !snapshot.self.currentTask.completed) {
-      taskHighlightRooms.add(snapshot.self.currentTask.roomId);
+    const highRiskSet = new Set<string>();
+    if (snapshot.self.devilIntel) {
+      for (const r of snapshot.self.devilIntel.highRiskTaskRoomIds) highRiskSet.add(r);
     }
-    if (isDevil && snapshot.self.devilIntel) {
-      for (const rid of snapshot.self.devilIntel.highRiskTaskRoomIds) {
-        taskHighlightRooms.add(rid);
+    if (spec) {
+      for (const r of spec.highRiskTaskRoomIds) highRiskSet.add(r);
+    }
+    const soloSet = new Set(snapshot.self.devilIntel?.previousStepSoloRooms ?? []);
+    const safeAlibiSet = new Set(snapshot.self.devilIntel?.safeAlibiRoomIds ?? []);
+    const ownTask = snapshot.self.currentTask && !snapshot.self.currentTask.completed
+      ? snapshot.self.currentTask
+      : null;
+
+    const corpseByRoom = new Map<string, { discovered: boolean; tkpRevisit: boolean; victim: string }>();
+    for (const c of snapshot.discoveredCorpses) {
+      corpseByRoom.set(c.roomId, {
+        discovered: true,
+        tkpRevisit: c.tkpRevisitActive,
+        victim: c.victimName
+      });
+    }
+    if (spec) {
+      for (const c of spec.allCorpses) {
+        corpseByRoom.set(c.roomId, {
+          discovered: c.discovered,
+          tkpRevisit: false,
+          victim: c.victimName
+        });
       }
     }
 
     const floorNodes = this.index.map.nodes.filter((n) => n.floor === floor);
 
-    // Layer 1: Clickable selectable rooms
+    // Layer 1: Clickable selectable rooms + Discord-parity washes
     for (const n of floorNodes) {
       if (n.selectable === false) continue;
-      const isCurrent = n.id === snapshot.self.currentRoomId;
+      const isCurrent = n.id === snapshot.self.currentRoomId && !spec;
       const isSelected = n.id === view.selectedRoomId;
       const isBlackout = blackoutSet.has(n.id);
+      const isOwnTask = ownTask?.roomId === n.id;
+      const isHighRiskRadar = highRiskSet.has(n.id);
+      const isSoloScent = soloSet.has(n.id) && !isHighRiskRadar;
+      const isSafeAlibi = safeAlibiSet.has(n.id) && !isHighRiskRadar && !isSoloScent;
+      const corpse = corpseByRoom.get(n.id);
 
       let shape: SVGElement;
       if (n.roomPolygon && n.roomPolygon.length >= 3) {
@@ -166,65 +326,140 @@ export class InteractiveMapRenderer {
       }
 
       const classes = ['room-shape'];
-      if (isBlackout) classes.push('blackout-room');
-      else if (isSelected) classes.push('selected-room');
+      if (isSelected) classes.push('selected-room');
+      else if (isBlackout) classes.push('blackout-room');
       else if (isCurrent) classes.push('current-room');
+      else if (isOwnTask) classes.push(ownTask?.risk === 'high' ? 'task-high-room' : 'task-room');
+      else if (isHighRiskRadar) classes.push('task-high-room');
+      else if (isSoloScent) classes.push('solo-room');
+      else if (isSafeAlibi) classes.push('alibi-room');
+      else if (corpse) classes.push('tkp-room');
+
       shape.setAttribute('class', classes.join(' '));
+      if (isBlackout && !isSelected) {
+        shape.setAttribute('fill', 'url(#blackout-hatch)');
+      }
       shape.addEventListener('click', (ev) => {
         ev.stopPropagation();
         this.onSelectRoom(n.id);
       });
+      if (this.onHoverRoom) {
+        shape.addEventListener('pointerenter', () => this.onHoverRoom?.(n.id));
+        shape.addEventListener('pointerleave', () => this.onHoverRoom?.(null));
+      }
       this.svgEl.appendChild(shape);
 
-      if (taskHighlightRooms.has(n.id)) {
-        const ring = document.createElementNS(SVG_NS, 'circle');
-        ring.setAttribute('cx', String(n.x));
-        ring.setAttribute('cy', String(n.y));
-        ring.setAttribute('r', '22');
-        ring.setAttribute('fill', 'none');
-        ring.setAttribute('stroke', isDevil ? '#a82a2a' : '#946b2d');
-        ring.setAttribute('stroke-width', '2.2');
-        ring.setAttribute('stroke-dasharray', '5 4');
-        ring.setAttribute('pointer-events', 'none');
-        this.svgEl.appendChild(ring);
+      // Compact objective indicator badges inside room (aligned with Discord Folio legend)
+      const badges: Array<{ icon: string; stroke: string; fill: string }> = [];
+      if (isOwnTask) {
+        badges.push({
+          icon: ownTask.risk === 'high' ? '⚠' : '🔧',
+          stroke: ownTask.risk === 'high' ? '#8a5610' : '#1c5b4b',
+          fill: ownTask.risk === 'high' ? '#fdf3d6' : '#e3f3ee'
+        });
+      } else if (isHighRiskRadar) {
+        badges.push({ icon: '📡', stroke: '#8a5610', fill: '#fdf3d6' });
+      }
+      if (isSoloScent) {
+        badges.push({ icon: '🎯', stroke: '#8b2323', fill: '#fbe9e9' });
+      }
+      if (isBlackout) {
+        badges.push({ icon: '⚡', stroke: '#1c1917', fill: '#efe5ce' });
+      }
+      if (corpse) {
+        badges.push({
+          icon: corpse.discovered ? (corpse.tkpRevisit ? '🔍' : '🩸') : '💀',
+          stroke: '#8b2323',
+          fill: '#fbe9e9'
+        });
       }
 
-      if (corpseRooms.has(n.id)) {
-        const mark = document.createElementNS(SVG_NS, 'text');
-        mark.setAttribute('x', String(n.x));
-        mark.setAttribute('y', String(n.y - 16));
-        mark.setAttribute('text-anchor', 'middle');
-        mark.setAttribute('font-size', '14');
-        mark.setAttribute('pointer-events', 'none');
-        mark.textContent = '🩸';
-        this.svgEl.appendChild(mark);
+      badges.slice(0, 2).forEach((b, idx) => {
+        const bx = n.x + (idx === 0 ? (badges.length === 2 ? -12 : 0) : 12);
+        const by = n.y - 20;
+        const bg = document.createElementNS(SVG_NS, 'circle');
+        bg.setAttribute('cx', String(bx));
+        bg.setAttribute('cy', String(by));
+        bg.setAttribute('r', '10');
+        bg.setAttribute('fill', b.fill);
+        bg.setAttribute('stroke', b.stroke);
+        bg.setAttribute('stroke-width', '1.6');
+        bg.setAttribute('pointer-events', 'none');
+        this.svgEl.appendChild(bg);
+
+        const tx = document.createElementNS(SVG_NS, 'text');
+        tx.setAttribute('x', String(bx));
+        tx.setAttribute('y', String(by + 3.8));
+        tx.setAttribute('text-anchor', 'middle');
+        tx.setAttribute('font-size', '10');
+        tx.setAttribute('pointer-events', 'none');
+        tx.textContent = b.icon;
+        this.svgEl.appendChild(tx);
+      });
+    }
+
+    // Layer 2: Active routes (or Meeting Multi-Step Snapshot Review / Spectator Devil routes)
+    const isMeetingReview =
+      !view.isPlayingBack &&
+      Boolean(view.meetingReviewSteps && view.meetingReviewSteps.length > 0) &&
+      (snapshot.phase === 'DAY_REPORT' ||
+        snapshot.phase === 'DISCUSSION_VOTE' ||
+        snapshot.phase === 'VOTE_RESULT');
+
+    if (spec && !view.isPlayingBack) {
+      for (const dr of spec.devilRoutes) {
+        this.drawRoutePolyline(dr.path, floor, {
+          color: '#8b2323',
+          dashed: true,
+          opacity: 0.72,
+          showPins: false,
+          strokeWidth: 2.8,
+          markerId: 'arr-spec-devil',
+          defs
+        });
       }
     }
 
-    // Layer 2: Active BFS route preview
-    if (view.previewPath.length > 1) {
-      this.drawRoutePolyline(view.previewPath, floor, view.isPlayingBack);
-      const destNode = this.index.nodeMap.get(view.previewPath[view.previewPath.length - 1]!);
-      if (destNode && destNode.floor === floor && destNode.id !== snapshot.self.currentRoomId) {
-        const pin = document.createElementNS(SVG_NS, 'g');
-        pin.setAttribute('pointer-events', 'none');
-        const outer = document.createElementNS(SVG_NS, 'circle');
-        outer.setAttribute('cx', String(destNode.x));
-        outer.setAttribute('cy', String(destNode.y));
-        outer.setAttribute('r', '11');
-        outer.setAttribute('fill', '#8b2323');
-        outer.setAttribute('stroke', '#f6ecd7');
-        outer.setAttribute('stroke-width', '2.5');
-        pin.appendChild(outer);
+    if (isMeetingReview && view.meetingReviewSteps) {
+      const choice = view.selectedReviewStep ?? 'all';
+      const stepsToShow =
+        choice === 'all'
+          ? view.meetingReviewSteps
+          : view.meetingReviewSteps.filter((s) => s.step === choice);
 
-        const inner = document.createElementNS(SVG_NS, 'circle');
-        inner.setAttribute('cx', String(destNode.x));
-        inner.setAttribute('cy', String(destNode.y));
-        inner.setAttribute('r', '3.5');
-        inner.setAttribute('fill', '#f6ecd7');
-        pin.appendChild(inner);
-        this.svgEl.appendChild(pin);
+      stepsToShow.forEach((stepSnap, idx) => {
+        const color = STEP_REVIEW_COLORS[(stepSnap.step - 1) % STEP_REVIEW_COLORS.length]!;
+        this.drawRoutePolyline(stepSnap.viewerPath, floor, {
+          color,
+          dashed: choice === 'all' && idx > 0,
+          opacity: choice === 'all' ? 0.78 : 0.94,
+          showPins: choice !== 'all' || idx === stepsToShow.length - 1,
+          strokeWidth: 3.4,
+          markerId: `arr-step-${stepSnap.step}`,
+          defs,
+          stepTag: `L${stepSnap.step}`
+        });
+      });
+
+      // Draw merged step trails on top of review paths
+      const reviewTrails = stepsToShow.flatMap((s) =>
+        s.lastSeenTrails
+          .filter((t) => t.floor === floor)
+          .map((t) => ({ ...t, trailId: `rev_s${s.step}_${t.trailId}`, stepBadge: `L${s.step}` }))
+      );
+      if (reviewTrails.length > 0) {
+        this.drawLastSeenTrails(reviewTrails, defs);
       }
+    } else if (view.previewPath.length > 1) {
+      this.drawRoutePolyline(view.previewPath, floor, {
+        color: view.isPlayingBack ? '#2a5c52' : '#8b2323',
+        dashed: true,
+        opacity: view.isPlayingBack ? 0.72 : 0.96,
+        showPins: true,
+        strokeWidth: 3.6,
+        isPlayback: view.isPlayingBack,
+        defs
+      });
     }
 
     // Layer 3: Room Labels
@@ -246,53 +481,82 @@ export class InteractiveMapRenderer {
     }
 
     // Layer 3.5: Persistent Last-Seen Trail Overlay (between steps)
-    if (!view.isPlayingBack && view.showTrails) {
+    if (!view.isPlayingBack && !isMeetingReview && view.showTrails) {
       if (view.lastPlayerPath.length > 1) {
         this.drawBreadcrumbPolyline(view.lastPlayerPath, floor);
       }
       const floorTrails = view.lastSeenTrails.filter((t) => t.floor === floor);
       if (floorTrails.length > 0) {
-        this.drawLastSeenTrails(floorTrails);
+        this.drawLastSeenTrails(floorTrails, defs);
       }
     }
 
-    // Layer 4: Static pieces (roommates + viewer wax-seal piece) when not playing back
+    // Layer 4: Static pieces (Omniscient Spectator / Teammates / Roommates / Self)
     if (!view.isPlayingBack) {
+      if (spec) {
+        const byRoom = new Map<string, typeof spec.actors>();
+        for (const actor of spec.actors) {
+          if (!actor.alive) continue;
+          const list = byRoom.get(actor.currentRoomId) ?? [];
+          list.push(actor);
+          byRoom.set(actor.currentRoomId, list);
+        }
+        for (const [roomId, roomActors] of byRoom.entries()) {
+          const rNode = this.index.nodeMap.get(roomId);
+          if (!rNode || rNode.floor !== floor) continue;
+          roomActors.forEach((actor, idx) => {
+            const total = roomActors.length;
+            const spread = total === 1 ? 0 : Math.min(28, 12 + total * 3);
+            const ang = (idx / Math.max(1, total)) * Math.PI * 2 - Math.PI / 2;
+            const ax = rNode.x + Math.cos(ang) * spread;
+            const ay = rNode.y + Math.sin(ang) * (spread * 0.72);
+            const isEvil = actor.faction === 'EVIL';
+            appendAvatarToken(this.svgEl, ax, ay, 13, {
+              fill: isEvil ? '#8b2323' : '#2a5c52',
+              stroke: isEvil ? '#f9d4d4' : '#f6ecd7',
+              strokeWidth: 2.3,
+              initials: actor.initials,
+              avatarUrl: actor.avatarUrl,
+              label: actor.displayName,
+              labelOffsetY: -17
+            });
+          });
+        }
+        return;
+      }
+
+      // Devil teammate marker on active floor
+      if (snapshot.self.devilIntel) {
+        for (const mate of snapshot.self.devilIntel.teammates) {
+          const mNode = this.index.nodeMap.get(mate.currentRoomId);
+          if (!mNode || mNode.floor !== floor) continue;
+          appendAvatarToken(this.svgEl, mNode.x + 22, mNode.y - 10, 11, {
+            fill: '#6f1717',
+            stroke: '#f5ecd8',
+            strokeWidth: 2,
+            initials: mate.displayName.slice(0, 2).toUpperCase(),
+            avatarUrl: mate.avatarUrl,
+            label: `🤝 ${mate.displayName}`,
+            labelOffsetY: -16
+          });
+        }
+      }
+
       const pNode = this.index.nodeMap.get(snapshot.self.currentRoomId);
-      if (pNode && pNode.floor === floor) {
+      if (pNode && pNode.floor === floor && !snapshot.self.spectator) {
         snapshot.self.visibleRoommates.forEach((mate, idx) => {
-          const angle = idx * 1.1 - 0.5;
-          const bx = pNode.x + Math.cos(angle) * 34;
-          const by = pNode.y + Math.sin(angle) * 24;
-          const g = document.createElementNS(SVG_NS, 'g');
-          g.setAttribute('pointer-events', 'none');
-
-          const circ = document.createElementNS(SVG_NS, 'circle');
-          circ.setAttribute('cx', String(bx));
-          circ.setAttribute('cy', String(by));
-          circ.setAttribute('r', '13');
-          circ.setAttribute('fill', mate.color);
-          circ.setAttribute('stroke', '#f6ecd7');
-          circ.setAttribute('stroke-width', '2.2');
-          g.appendChild(circ);
-
-          const ini = document.createElementNS(SVG_NS, 'text');
-          ini.setAttribute('x', String(bx));
-          ini.setAttribute('y', String(by + 3.5));
-          ini.setAttribute('text-anchor', 'middle');
-          ini.setAttribute('font-size', '9.5');
-          ini.setAttribute('font-weight', '700');
-          ini.setAttribute('fill', '#fbf2e1');
-          ini.textContent = mate.initials;
-          g.appendChild(ini);
-
-          const nm = document.createElementNS(SVG_NS, 'text');
-          nm.setAttribute('x', String(bx));
-          nm.setAttribute('y', String(by - 16));
-          nm.setAttribute('class', 'room-label');
-          nm.textContent = mate.displayName;
-          g.appendChild(nm);
-          this.svgEl.appendChild(g);
+          const angle = idx * 1.15 - 0.55;
+          const bx = pNode.x + Math.cos(angle) * 38;
+          const by = pNode.y + Math.sin(angle) * 26;
+          appendAvatarToken(this.svgEl, bx, by, 13, {
+            fill: mate.color,
+            stroke: '#f6ecd7',
+            strokeWidth: 2.2,
+            initials: mate.initials,
+            avatarUrl: mate.avatarUrl,
+            label: mate.displayName,
+            labelOffsetY: -17
+          });
         });
 
         // Viewer static wax-seal token + sight ring
@@ -317,27 +581,19 @@ export class InteractiveMapRenderer {
         halo.setAttribute('fill', isDevil ? 'rgba(139, 35, 35, 0.24)' : 'rgba(42, 92, 82, 0.24)');
         piece.appendChild(halo);
 
-        const body = document.createElementNS(SVG_NS, 'circle');
-        body.setAttribute('cx', String(pNode.x));
-        body.setAttribute('cy', String(pNode.y));
-        body.setAttribute('r', '15');
-        body.setAttribute('fill', isDevil ? '#8b2323' : '#2a5c52');
-        body.setAttribute('stroke', '#f6ecd7');
-        body.setAttribute('stroke-width', '3');
-        piece.appendChild(body);
-
-        const txt = document.createElementNS(SVG_NS, 'text');
-        txt.setAttribute('x', String(pNode.x));
-        txt.setAttribute('y', String(pNode.y + 4.5));
-        txt.setAttribute('text-anchor', 'middle');
-        txt.setAttribute('font-family', 'Cinzel, Georgia, serif');
-        txt.setAttribute('font-size', '11');
-        txt.setAttribute('font-weight', '700');
-        txt.setAttribute('fill', '#fbf2e1');
-        txt.textContent = snapshot.self.initials.slice(0, 2);
-        piece.appendChild(txt);
-
         this.svgEl.appendChild(piece);
+        const token = appendAvatarToken(this.svgEl, pNode.x, pNode.y, 15, {
+          fill: isDevil ? '#8b2323' : '#2a5c52',
+          stroke: '#f6ecd7',
+          strokeWidth: 3,
+          initials: snapshot.self.initials,
+          avatarUrl: snapshot.self.avatarUrl
+        });
+        token.style.cursor = 'pointer';
+        token.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.onSelectRoom(snapshot.self.currentRoomId);
+        });
       }
     }
   }
@@ -357,22 +613,29 @@ export class InteractiveMapRenderer {
   ): void {
     this.stopPlayback();
     const isDevil = baseView.snapshot.self.role === 'devil';
+    const isSpec = Boolean(baseView.snapshot.spectatorIntel);
     const blackoutSet = new Set(timeline.blackoutNodeIds);
     const viewerPoly = buildActorPolylineTimeline(this.index, timeline.viewerPath);
     const maxTicks = Math.max(timeline.maxTicks, viewerPoly.segments.length, 1);
     const totalDurationMs = maxTicks * Math.max(400, timeline.msPerTick);
 
-    let currentFloor: FloorId = timeline.viewerInitialFloor;
+    let currentFloor: FloorId = isSpec ? baseView.activeFloor : timeline.viewerInitialFloor;
     callbacks.onFloorAutoSwitch(currentFloor);
 
     const mountStage = () => {
       this.renderStatic({
         ...baseView,
         activeFloor: currentFloor,
-        previewPath: timeline.viewerPath,
+        previewPath: isSpec ? [] : timeline.viewerPath,
         isPlayingBack: true
       });
-      return this.mountLiveActors(timeline, isDevil, baseView.snapshot.self.initials);
+      return this.mountLiveActors(
+        timeline,
+        isDevil,
+        baseView.snapshot.self.initials,
+        baseView.snapshot.self.avatarUrl,
+        isSpec
+      );
     };
 
     let mounted = mountStage();
@@ -387,22 +650,24 @@ export class InteractiveMapRenderer {
 
       const pPose = sampleActorPoseAt(this.index, viewerPoly, u);
       const curTick = Math.floor(u);
-      if (curTick > lastSoundTick && pPose.moving) {
+      if (curTick > lastSoundTick && (pPose.moving || isSpec)) {
         lastSoundTick = curTick;
         boardSfx.step();
       }
 
-      if (pPose.floor !== currentFloor) {
+      if (!isSpec && pPose.floor !== currentFloor) {
         currentFloor = pPose.floor;
         callbacks.onFloorAutoSwitch(currentFloor);
         mounted = mountStage();
       }
 
-      callbacks.onPlayerMoved(pPose.x, blackoutSet.has(pPose.nodeId));
-      mounted.playerGroup.setAttribute(
-        'transform',
-        `translate(${pPose.x.toFixed(1)}, ${pPose.y.toFixed(1)})`
-      );
+      if (!isSpec) {
+        callbacks.onPlayerMoved(pPose.x, blackoutSet.has(pPose.nodeId));
+        mounted.playerGroup.setAttribute(
+          'transform',
+          `translate(${pPose.x.toFixed(1)}, ${pPose.y.toFixed(1)})`
+        );
+      }
 
       for (const item of mounted.spans) {
         const kf = sampleSpanAt(item.span, u);
@@ -418,7 +683,7 @@ export class InteractiveMapRenderer {
         item.doorG.style.opacity = kf.tier === 'door' ? '1' : '0';
         item.wallG.style.opacity = kf.tier === 'wall' ? '1' : '0';
 
-        if (item.lastVis !== kf.tier) {
+        if (!isSpec && item.lastVis !== kf.tier) {
           if (kf.tier === 'explicit') boardSfx.clueExplicit();
           else boardSfx.clueImplicit();
           item.lastVis = kf.tier;
@@ -439,7 +704,9 @@ export class InteractiveMapRenderer {
   private mountLiveActors(
     timeline: WebPlaybackTimeline,
     isDevil: boolean,
-    selfInitials: string
+    selfInitials: string,
+    selfAvatarUrl: string | undefined,
+    isSpec: boolean
   ): { playerGroup: SVGGElement; spans: MountedPlaybackSpan[] } {
     const layer = document.createElementNS(SVG_NS, 'g');
     layer.setAttribute('id', 'livePlaybackLayer');
@@ -456,28 +723,15 @@ export class InteractiveMapRenderer {
         ring.setAttribute('r', '19');
         ring.setAttribute('fill', 'rgba(245, 236, 216, 0.35)');
         expG.appendChild(ring);
-
-        const body = document.createElementNS(SVG_NS, 'circle');
-        body.setAttribute('r', '14');
-        body.setAttribute('fill', span.color ?? '#3b665d');
-        body.setAttribute('stroke', '#f6ecd7');
-        body.setAttribute('stroke-width', '2.5');
-        expG.appendChild(body);
-
-        const ini = document.createElementNS(SVG_NS, 'text');
-        ini.setAttribute('y', '4');
-        ini.setAttribute('text-anchor', 'middle');
-        ini.setAttribute('font-size', '10');
-        ini.setAttribute('font-weight', '700');
-        ini.setAttribute('fill', '#fbf2e1');
-        ini.textContent = span.initials ?? '??';
-        expG.appendChild(ini);
-
-        const lbl = document.createElementNS(SVG_NS, 'text');
-        lbl.setAttribute('y', '-19');
-        lbl.setAttribute('class', 'room-label');
-        lbl.textContent = span.displayName ?? '';
-        expG.appendChild(lbl);
+        appendAvatarToken(expG, 0, 0, 14, {
+          fill: span.color ?? '#3b665d',
+          stroke: '#f6ecd7',
+          strokeWidth: 2.5,
+          initials: span.initials ?? '??',
+          avatarUrl: span.avatarUrl,
+          label: span.displayName ?? '',
+          labelOffsetY: -19
+        });
       }
 
       const doorG = document.createElementNS(SVG_NS, 'g');
@@ -490,7 +744,6 @@ export class InteractiveMapRenderer {
       silBody.setAttribute('stroke-width', '2.2');
       silBody.setAttribute('stroke-dasharray', '4 2.5');
       doorG.appendChild(silBody);
-
       const silQ = document.createElementNS(SVG_NS, 'text');
       silQ.setAttribute('y', '4');
       silQ.setAttribute('text-anchor', 'middle');
@@ -526,46 +779,44 @@ export class InteractiveMapRenderer {
     }
 
     const playerGroup = document.createElementNS(SVG_NS, 'g');
-    const wallRing = document.createElementNS(SVG_NS, 'circle');
-    wallRing.setAttribute('r', '175');
-    wallRing.setAttribute('class', 'proximity-wall-ring');
-    playerGroup.appendChild(wallRing);
+    if (!isSpec) {
+      const wallRing = document.createElementNS(SVG_NS, 'circle');
+      wallRing.setAttribute('r', '175');
+      wallRing.setAttribute('class', 'proximity-wall-ring');
+      playerGroup.appendChild(wallRing);
 
-    const sightRing = document.createElementNS(SVG_NS, 'circle');
-    sightRing.setAttribute('r', '105');
-    sightRing.setAttribute('class', 'proximity-ring' + (isDevil ? ' devil' : ''));
-    playerGroup.appendChild(sightRing);
+      const sightRing = document.createElementNS(SVG_NS, 'circle');
+      sightRing.setAttribute('r', '105');
+      sightRing.setAttribute('class', 'proximity-ring' + (isDevil ? ' devil' : ''));
+      playerGroup.appendChild(sightRing);
 
-    const pHalo = document.createElementNS(SVG_NS, 'circle');
-    pHalo.setAttribute('r', '21');
-    pHalo.setAttribute('fill', isDevil ? 'rgba(139, 35, 35, 0.25)' : 'rgba(42, 92, 82, 0.25)');
-    playerGroup.appendChild(pHalo);
+      const pHalo = document.createElementNS(SVG_NS, 'circle');
+      pHalo.setAttribute('r', '21');
+      pHalo.setAttribute('fill', isDevil ? 'rgba(139, 35, 35, 0.25)' : 'rgba(42, 92, 82, 0.25)');
+      playerGroup.appendChild(pHalo);
 
-    const pBody = document.createElementNS(SVG_NS, 'circle');
-    pBody.setAttribute('r', '15');
-    pBody.setAttribute('fill', isDevil ? '#8b2323' : '#2a5c52');
-    pBody.setAttribute('stroke', '#f6ecd7');
-    pBody.setAttribute('stroke-width', '3');
-    playerGroup.appendChild(pBody);
+      appendAvatarToken(playerGroup, 0, 0, 15, {
+        fill: isDevil ? '#8b2323' : '#2a5c52',
+        stroke: '#f6ecd7',
+        strokeWidth: 3,
+        initials: selfInitials,
+        avatarUrl: selfAvatarUrl
+      });
+      layer.appendChild(playerGroup);
+    }
 
-    const pTxt = document.createElementNS(SVG_NS, 'text');
-    pTxt.setAttribute('y', '4.5');
-    pTxt.setAttribute('text-anchor', 'middle');
-    pTxt.setAttribute('font-family', 'Cinzel, Georgia, serif');
-    pTxt.setAttribute('font-size', '11');
-    pTxt.setAttribute('font-weight', '700');
-    pTxt.setAttribute('fill', '#fbf2e1');
-    pTxt.textContent = selfInitials.slice(0, 2);
-    playerGroup.appendChild(pTxt);
-
-    layer.appendChild(playerGroup);
     this.svgEl.appendChild(layer);
-
     return { playerGroup, spans };
   }
 
-  private collectFloorSegments(path: readonly string[], floor: FloorId): Array<Array<[number, number]>> {
-    const segments: Array<Array<[number, number]>> = [];
+  private collectFloorSegments(
+    path: readonly string[],
+    floor: FloorId
+  ): Array<{
+    points: Array<[number, number]>;
+    exitFloor?: FloorId;
+  }> {
+    const segments: Array<{ points: Array<[number, number]>; exitFloor?: FloorId }> = [];
     let currentPts: Array<[number, number]> = [];
     for (let i = 0; i < path.length; i++) {
       const curr = this.index.nodeMap.get(path[i]!);
@@ -579,17 +830,42 @@ export class InteractiveMapRenderer {
         }
         currentPts.push([curr.x, curr.y]);
       } else {
-        if (currentPts.length >= 2) segments.push(currentPts);
+        if (currentPts.length >= 2) {
+          segments.push({
+            points: simplifyCorridorHairpins(currentPts),
+            exitFloor: curr?.floor
+          });
+        }
         currentPts = [];
       }
     }
-    if (currentPts.length >= 2) segments.push(currentPts);
+    if (currentPts.length >= 2) {
+      segments.push({ points: simplifyCorridorHairpins(currentPts) });
+    }
     return segments;
   }
 
-  private drawRoutePolyline(path: readonly string[], floor: FloorId, isPlayback: boolean): void {
+  private drawRoutePolyline(
+    path: readonly string[],
+    floor: FloorId,
+    opts: {
+      color: string;
+      dashed: boolean;
+      opacity: number;
+      showPins: boolean;
+      strokeWidth: number;
+      isPlayback?: boolean;
+      markerId?: string;
+      defs?: SVGDefsElement;
+      stepTag?: string;
+    }
+  ): void {
     const segments = this.collectFloorSegments(path, floor);
-    for (const pts of segments) {
+    if (segments.length === 0) return;
+
+    for (const seg of segments) {
+      const pts = seg.points;
+      if (pts.length < 2) continue;
       const d = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p[0]} ${p[1]}`).join(' ');
       const bg = document.createElementNS(SVG_NS, 'path');
       bg.setAttribute('d', d);
@@ -598,45 +874,108 @@ export class InteractiveMapRenderer {
 
       const fg = document.createElementNS(SVG_NS, 'path');
       fg.setAttribute('d', d);
-      fg.setAttribute('class', 'route-path' + (isPlayback ? ' active-playback' : ''));
+      fg.setAttribute('class', opts.isPlayback ? 'route-path active-playback' : 'route-path');
+      fg.setAttribute('style', `stroke:${opts.color};stroke-width:${opts.strokeWidth};opacity:${opts.opacity};${opts.dashed ? '' : 'stroke-dasharray:none;animation:none;'}`);
+      if (opts.markerId && opts.defs) {
+        addArrowMarker(opts.defs, opts.markerId, opts.color);
+        fg.setAttribute('marker-mid', `url(#${opts.markerId})`);
+      }
       this.svgEl.appendChild(fg);
+
+      // Stair transfer pill when leaving this floor
+      if (seg.exitFloor && seg.exitFloor !== floor) {
+        const lastPt = pts[pts.length - 1]!;
+        this.drawSmallPill(lastPt[0], lastPt[1] - 22, `⇅ Ke ${seg.exitFloor}`, opts.color);
+      }
+
+      if (opts.stepTag) {
+        const midPt = pts[Math.floor(pts.length / 2)]!;
+        this.drawSmallPill(midPt[0], midPt[1] - 14, opts.stepTag, opts.color);
+      }
     }
+
+    if (opts.showPins) {
+      const startNode = this.index.nodeMap.get(path[0]!);
+      if (startNode && startNode.floor === floor && path.length > 1) {
+        const ring = document.createElementNS(SVG_NS, 'circle');
+        ring.setAttribute('cx', String(startNode.x));
+        ring.setAttribute('cy', String(startNode.y));
+        ring.setAttribute('r', '9');
+        ring.setAttribute('fill', '#f6ecd7');
+        ring.setAttribute('stroke', opts.color);
+        ring.setAttribute('stroke-width', '2.8');
+        ring.setAttribute('pointer-events', 'none');
+        this.svgEl.appendChild(ring);
+      }
+
+      const destNode = this.index.nodeMap.get(path[path.length - 1]!);
+      if (destNode && destNode.floor === floor) {
+        // Crimson wax teardrop pin (matches Discord Folio `Akhir` / `Diam` pin!)
+        const pin = document.createElementNS(SVG_NS, 'g');
+        pin.setAttribute('transform', `translate(${destNode.x}, ${destNode.y})`);
+        pin.setAttribute('pointer-events', 'none');
+        const drop = document.createElementNS(SVG_NS, 'path');
+        drop.setAttribute('d', 'M 0 0 C -11 -13 -12 -24 0 -24 C 12 -24 11 -13 0 0 Z');
+        drop.setAttribute('fill', opts.color);
+        drop.setAttribute('stroke', '#f6ecd7');
+        drop.setAttribute('stroke-width', '2');
+        pin.appendChild(drop);
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        dot.setAttribute('cx', '0');
+        dot.setAttribute('cy', '-15');
+        dot.setAttribute('r', '3.5');
+        dot.setAttribute('fill', '#f6ecd7');
+        pin.appendChild(dot);
+        this.svgEl.appendChild(pin);
+      }
+    }
+  }
+
+  private drawSmallPill(cx: number, cy: number, text: string, strokeColor: string): void {
+    const w = Math.max(34, text.length * 5.8 + 10);
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('x', String(cx - w / 2));
+    rect.setAttribute('y', String(cy - 8));
+    rect.setAttribute('width', String(w));
+    rect.setAttribute('height', '16');
+    rect.setAttribute('rx', '4');
+    rect.setAttribute('fill', 'rgba(245, 236, 216, 0.94)');
+    rect.setAttribute('stroke', strokeColor);
+    rect.setAttribute('stroke-width', '1.2');
+    rect.setAttribute('pointer-events', 'none');
+    this.svgEl.appendChild(rect);
+
+    const tx = document.createElementNS(SVG_NS, 'text');
+    tx.setAttribute('x', String(cx));
+    tx.setAttribute('y', String(cy + 3.5));
+    tx.setAttribute('text-anchor', 'middle');
+    tx.setAttribute('font-size', '9.5');
+    tx.setAttribute('font-weight', '700');
+    tx.setAttribute('fill', '#241a12');
+    tx.setAttribute('pointer-events', 'none');
+    tx.textContent = text;
+    this.svgEl.appendChild(tx);
   }
 
   private drawBreadcrumbPolyline(path: readonly string[], floor: FloorId): void {
     const segments = this.collectFloorSegments(path, floor);
-    for (const pts of segments) {
+    for (const seg of segments) {
       const el = document.createElementNS(SVG_NS, 'path');
-      el.setAttribute('d', pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p[0]} ${p[1]}`).join(' '));
+      el.setAttribute('d', seg.points.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p[0]} ${p[1]}`).join(' '));
       el.setAttribute('class', 'last-player-path');
       this.svgEl.appendChild(el);
     }
   }
 
-  private drawLastSeenTrails(floorTrails: readonly WebLastSeenTrail[]): void {
-    const defs = document.createElementNS(SVG_NS, 'defs');
-    const addMarker = (id: string, fillColor: string) => {
-      const marker = document.createElementNS(SVG_NS, 'marker');
-      marker.setAttribute('id', id);
-      marker.setAttribute('viewBox', '0 0 10 10');
-      marker.setAttribute('refX', '8');
-      marker.setAttribute('refY', '5');
-      marker.setAttribute('markerWidth', '6.5');
-      marker.setAttribute('markerHeight', '6.5');
-      marker.setAttribute('orient', 'auto-start-reverse');
-      const poly = document.createElementNS(SVG_NS, 'path');
-      poly.setAttribute('d', 'M 0 1 L 9 5 L 0 9 z');
-      poly.setAttribute('fill', fillColor);
-      marker.appendChild(poly);
-      defs.appendChild(marker);
-    };
-    addMarker('arr-door', '#946b2d');
+  private drawLastSeenTrails(
+    floorTrails: ReadonlyArray<WebLastSeenTrail & { stepBadge?: string }>,
+    defs: SVGDefsElement
+  ): void {
     for (const t of floorTrails) {
       if (t.type === 'explicit') {
-        addMarker(`arr-${t.trailId}`, t.color ?? '#3b665d');
+        addArrowMarker(defs, `arr-${t.trailId}`, t.color ?? '#3b665d');
       }
     }
-    this.svgEl.appendChild(defs);
 
     const clusterCounts = new Map<string, number>();
     const placed = floorTrails.map((t) => {
@@ -656,7 +995,7 @@ export class InteractiveMapRenderer {
     trailLayer.setAttribute('pointer-events', 'none');
 
     for (const t of placed) {
-      const arrowLen = 44;
+      const arrowLen = 42;
       const hasDir = t.moving && (Math.abs(t.dirX) > 0.05 || Math.abs(t.dirY) > 0.05);
       const ex = t.px + t.dirX * arrowLen;
       const ey = t.py + t.dirY * arrowLen;
@@ -686,46 +1025,19 @@ export class InteractiveMapRenderer {
           trailLayer.appendChild(line);
         }
 
-        const circ = document.createElementNS(SVG_NS, 'circle');
-        circ.setAttribute('cx', String(t.px));
-        circ.setAttribute('cy', String(t.py));
-        circ.setAttribute('r', '11');
-        circ.setAttribute('fill', actorColor);
-        circ.setAttribute('stroke', '#f6ecd7');
-        circ.setAttribute('stroke-width', '2');
-        trailLayer.appendChild(circ);
-
-        const ini = document.createElementNS(SVG_NS, 'text');
-        ini.setAttribute('x', String(t.px));
-        ini.setAttribute('y', String(t.py + 3.5));
-        ini.setAttribute('text-anchor', 'middle');
-        ini.setAttribute('font-size', '8.5');
-        ini.setAttribute('font-weight', '700');
-        ini.setAttribute('fill', '#fbf2e1');
-        ini.textContent = t.initials ?? '??';
-        trailLayer.appendChild(ini);
-
         const name = t.displayName ?? 'Pemain';
-        const labelTxt = hasDir && t.nextRoomLabel ? `${name} → ${t.nextRoomLabel}` : `${name} (Diam)`;
-        const approxW = Math.max(40, labelTxt.length * 5.6 + 10);
-        const bx = t.px - approxW / 2;
-        const by = t.py - 28;
-        const pill = document.createElementNS(SVG_NS, 'rect');
-        pill.setAttribute('x', String(bx));
-        pill.setAttribute('y', String(by));
-        pill.setAttribute('width', String(approxW));
-        pill.setAttribute('height', '15');
-        pill.setAttribute('rx', '4');
-        pill.setAttribute('class', 'trail-badge-bg');
-        trailLayer.appendChild(pill);
+        const prefix = t.stepBadge ? `[${t.stepBadge}] ` : '';
+        const labelTxt =
+          hasDir && t.nextRoomLabel ? `${prefix}${name} → ${t.nextRoomLabel}` : `${prefix}${name}`;
+        appendAvatarToken(trailLayer, t.px, t.py, 11, {
+          fill: actorColor,
+          stroke: '#f6ecd7',
+          strokeWidth: 2,
+          initials: t.initials ?? '??',
+          avatarUrl: t.avatarUrl
+        });
 
-        const lbl = document.createElementNS(SVG_NS, 'text');
-        lbl.setAttribute('x', String(t.px));
-        lbl.setAttribute('y', String(by + 10.8));
-        lbl.setAttribute('text-anchor', 'middle');
-        lbl.setAttribute('class', 'trail-badge-text');
-        lbl.textContent = labelTxt;
-        trailLayer.appendChild(lbl);
+        this.drawSmallPill(t.px, t.py - 21, labelTxt, actorColor);
       } else if (t.type === 'door') {
         if (hasDir) {
           const line = document.createElementNS(SVG_NS, 'line');

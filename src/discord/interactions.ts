@@ -676,6 +676,12 @@ export async function handleButtonInteraction(
     }
     const tokenRec = controller.tokenStore.issue(guild.id, interaction.user.id);
     const boardUrl = controller.buildPersonalBoardUrl(guild.id, tokenRec.token);
+    const frontendUrl = controller.getWebFrontendUrl(guild.id);
+    const apiUrl = controller.getWebPublicUrl(guild.id);
+    const localhostWarning =
+      frontendUrl.startsWith('https://') && apiUrl.includes('localhost')
+        ? `\n⚠️ *API masih mengarah ke \`${apiUrl}\` — jalankan \`/lockstep web-url <url_cloudflare>\` agar bisa dibuka di HP & perangkat pemain lain.*`
+        : '';
     const linkRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setLabel('🌐 Buka Papan Web Pribadimu')
@@ -686,7 +692,8 @@ export async function handleButtonInteraction(
       content:
         `🗺️ **Tautan Papan Web Pribadi** siap dibuka:\n` +
         `${boardUrl}\n` +
-        `*(Jangan bagikan tautan ini ke pemain lain — token terikat ke akun & peranmu untuk match ini.)*`,
+        `*(Jangan bagikan tautan ini ke pemain lain — token terikat ke akun & peranmu untuk match ini.)*` +
+        localhostWarning,
       components: [linkRow],
       flags: MessageFlags.Ephemeral
     });

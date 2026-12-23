@@ -44,6 +44,10 @@ export class WebSocketSessionAdapter implements ClientSessionAdapter {
     this.assetBaseUrl = '.';
   }
 
+  public getApiBaseUrl(): string {
+    return this.apiBaseUrl;
+  }
+
   public async loadMapCatalog(): Promise<MapCatalogResponse> {
     const res = await fetch(`${this.apiBaseUrl}/api/map`, { cache: 'no-store' });
     if (!res.ok) {
@@ -83,6 +87,11 @@ export class WebSocketSessionAdapter implements ClientSessionAdapter {
     socket.addEventListener('message', (ev) => {
       try {
         const parsed = JSON.parse(String(ev.data)) as ServerToClientMessage;
+        if (parsed.type === 'SESSION_STOPPED') {
+          this.closedManually = true;
+          this.cleanupTimers();
+          this.events?.onStatus('error', 'Sesi dihentikan');
+        }
         this.events?.onMessage(parsed);
       } catch {
         // ignore malformed frames
@@ -146,5 +155,13 @@ export class WebSocketSessionAdapter implements ClientSessionAdapter {
 
   public toggleBriefingReady(): void {
     this.sendJson({ type: 'TOGGLE_BRIEFING_READY' });
+  }
+
+  public sendGraveyardChat(text: string): void {
+    this.sendJson({
+      type: 'SEND_CHAT',
+      channel: 'graveyard',
+      text
+    });
   }
 }

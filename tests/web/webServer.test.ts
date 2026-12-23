@@ -47,6 +47,8 @@ function createHarness() {
   const threads = {
     provisionForMatch: vi.fn(async () => ({ evilThread: null, graveyardThread: null })),
     getEvilThreadId: vi.fn(() => null),
+    getGraveyardThreadId: vi.fn(() => 'thread_grave_1'),
+    sendGraveyardRelay: vi.fn(async () => true),
     setEvilThreadLocked: vi.fn(async () => undefined),
     addEliminatedPlayer: vi.fn(async () => undefined),
     archiveAndReset: vi.fn(async () => undefined)
@@ -65,7 +67,7 @@ function createHarness() {
     heartbeatIntervalMs: 60_000
   });
 
-  return { controller, webServer, guild };
+  return { controller, webServer, guild, threads };
 }
 
 function waitForUpgradeError(url: string): Promise<number | null> {
@@ -221,7 +223,7 @@ describe('LockstepWebServer End-to-End HTTP/CORS & WebSocket Integration', () =>
     ws.close();
   });
 
-  it('closes active sockets with 4002 and rejects new upgrades with 403 when Host toggles Lobby PWA OFF', async () => {
+  it('sends SESSION_STOPPED before closing with 4002 and rejects new upgrades with 403 when Host toggles Lobby PWA OFF', async () => {
     const { controller, webServer, guild } = createHarness();
     activeServer = webServer;
     await webServer.start();
@@ -241,6 +243,11 @@ describe('LockstepWebServer End-to-End HTTP/CORS & WebSocket Integration', () =>
 
     await controller.updateLobbySettings(guild, { webCompanionEnabled: false });
 
+    const stoppedMsg = await mq.next();
+    expect(stoppedMsg.type).toBe('SESSION_STOPPED');
+    if (stoppedMsg.type === 'SESSION_STOPPED') {
+      expect(stoppedMsg.reason).toBe('web_disabled');
+    }
     const closeCode = await closeCodePromise;
     expect(closeCode).toBe(4002);
 
@@ -250,5 +257,81 @@ describe('LockstepWebServer End-to-End HTTP/CORS & WebSocket Integration', () =>
       `ws://127.0.0.1:${port}/ws?t=${encodeURIComponent(freshToken.token)}`
     );
     expect(rejectedStatus).toBe(403);
+  });
+
+  it('relays 2-way graveyard chat strictly between dead/spectator PWA sockets and Discord thread', async () => {
+    vi.spyOn(RoundRenderCache.prototype, 'preRenderInitialCycleMaps').mockResolvedValue(undefined);
+    vi.spyOn(RoundRenderCache.prototype, 'preRenderBriefingCard').mockResolvedValue(undefined);
+
+    const { controller, webServer, guild, threads } = createHarness();
+    activeServer = webServer;
+    await webServer.start();
+    const port = webServer.getPort();
+
+    await controller.openOrResetLobby(guild);
+    await controller.startMatch(guild);
+    await controller.enterRoamingFromBriefingPhase(guild);
+
+    // Mark u2 as dead
+    const session = controller.getSession('g1')!;
+    session.state = {
+      ...session.state,
+      players: {
+        ...session.state.players,
+        u2: { ...session.state.players['u2']!, alive: false, deathCycle: 1 }
+      }
+    };
+
+    const aliveToken = controller.tokenStore.issue('g1', 'u1');
+    const deadToken = controller.tokenStore.issue('g1', 'u2');
+
+    const aliveWs = new WebSocket(`ws://127.0.0.1:${port}/ws?t=${encodeURIComponent(aliveToken.token)}`);
+    const deadWs = new WebSocket(`ws://127.0.0.1:${port}/ws?t=${encodeURIComponent(deadToken.token)}`);
+    const aliveMq = createMessageQueue(aliveWs);
+    const deadMq = createMessageQueue(deadWs);
+
+    await aliveMq.next(); // SESSION_SNAPSHOT
+    await deadMq.next(); // SESSION_SNAPSHOT
+
+    // Alive player cannot send graveyard chat
+    aliveWs.send(JSON.stringify({ type: 'SEND_CHAT', channel: 'graveyard', text: 'halo' }));
+    const rejected = await aliveMq.next();
+    expect(rejected.type).toBe('ERROR');
+
+    // Dead player sends graveyard chat -> relayed to Discord + received by dead socket only
+    deadWs.send(JSON.stringify({ type: 'SEND_CHAT', channel: 'graveyard', text: 'halo arwah' }));
+    const deadReceived = await deadMq.next();
+    expect(deadReceived.type).toBe('CHAT_MESSAGE');
+    if (deadReceived.type === 'CHAT_MESSAGE') {
+      expect(deadReceived.payload.text).toBe('halo arwah');
+      expect(deadReceived.payload.source).toBe('pwa');
+    }
+    expect(threads.sendGraveyardRelay).toHaveBeenCalledWith('g1', 'P2', 'halo arwah');
+
+    // Discord thread message relayed back to dead PWA socket
+    controller.handleDiscordGraveyardMessage('g1', {
+      authorId: 'dc_user',
+      authorName: 'ArwahDC',
+      text: 'balasan discord'
+    });
+    const discordRelay = await deadMq.next();
+    expect(discordRelay.type).toBe('CHAT_MESSAGE');
+    if (discordRelay.type === 'CHAT_MESSAGE') {
+      expect(discordRelay.payload.source).toBe('discord');
+      expect(discordRelay.payload.text).toBe('balasan discord');
+    }
+
+    // Confirm alive socket never received any CHAT_MESSAGE
+    let aliveSawChat = false;
+    try {
+      const maybe = await aliveMq.next(150);
+      if (maybe.type === 'CHAT_MESSAGE') aliveSawChat = true;
+    } catch {
+      // Expected timeout
+    }
+    expect(aliveSawChat).toBe(false);
+
+    aliveWs.close();
+    deadWs.close();
   });
 });

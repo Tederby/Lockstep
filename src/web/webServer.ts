@@ -152,7 +152,7 @@ function serveStaticFile(
 export class LockstepWebServer {
   private readonly controller: GameController;
   private readonly port: number;
-  private readonly host: string;
+  private readonly host: string | undefined;
   private readonly webDistDir: string;
   private readonly assetsMapsDir: string;
   private readonly heartbeatIntervalMs: number;
@@ -167,7 +167,7 @@ export class LockstepWebServer {
   constructor(options: LockstepWebServerOptions) {
     this.controller = options.controller;
     this.port = options.port ?? Number(process.env['WEB_PORT'] ?? '3000');
-    this.host = options.host ?? '0.0.0.0';
+    this.host = options.host;
     this.webDistDir = options.webDistDir ?? resolve(process.cwd(), 'web', 'dist');
     this.assetsMapsDir = options.assetsMapsDir ?? resolve(process.cwd(), 'assets', 'maps');
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 25_000;
@@ -195,10 +195,15 @@ export class LockstepWebServer {
   public async start(): Promise<void> {
     await new Promise<void>((resolveListen, rejectListen) => {
       this.server.once('error', rejectListen);
-      this.server.listen(this.port, this.host, () => {
+      const onListening = () => {
         this.server.off('error', rejectListen);
         resolveListen();
-      });
+      };
+      if (this.host) {
+        this.server.listen(this.port, this.host, onListening);
+      } else {
+        this.server.listen(this.port, onListening);
+      }
     });
 
     this.heartbeatTimer = setInterval(() => {
@@ -215,8 +220,9 @@ export class LockstepWebServer {
       }
     }, this.heartbeatIntervalMs);
 
+    const displayHost = this.host ?? 'localhost (dual-stack)';
     console.log(
-      `[web] Lockstep Web Companion listening on http://${this.host}:${this.port} (WS /ws)`
+      `[web] Lockstep Web Companion listening on http://${displayHost}:${this.getPort()} (WS /ws)`
     );
   }
 
@@ -410,9 +416,16 @@ export class LockstepWebServer {
       guildId,
       phaseEndsAtUnix: session.phaseEndsAtUnix,
       isManualDevTest: session.devTest.enabled && session.devTest.pacingMode === 'manual',
+      avatarUrls: session.avatarUrls,
+      cycleStepResults: session.cycleStepResults,
       draft: session.drafts.get(userId)
     });
     this.send(meta, { type: 'SESSION_SNAPSHOT', payload: snapshot });
+
+    const player = session.state.players[userId];
+    if ((!player || !player.alive || player.spectator) && session.graveyardChat.length > 0) {
+      this.send(meta, { type: 'CHAT_HISTORY', payload: session.graveyardChat });
+    }
   }
 
   private detachClient(meta: AuthedSocketMeta): void {
@@ -502,6 +515,18 @@ export class LockstepWebServer {
           message: res.error ?? 'Tidak bisa mengubah status siap saat ini.'
         });
       }
+      return;
+    }
+
+    if (msg.type === 'SEND_CHAT' && msg.channel === 'graveyard') {
+      const res = await this.controller.sendWebGraveyardChat(meta.guildId, meta.userId, msg.text);
+      if (!res.ok) {
+        this.send(meta, {
+          type: 'ERROR',
+          code: 'CHAT_REJECTED',
+          message: res.error ?? 'Pesan tidak dapat dikirim saat ini.'
+        });
+      }
     }
   }
 
@@ -512,11 +537,17 @@ export class LockstepWebServer {
     const session = this.controller.getSession(event.guildId);
 
     if (event.type === 'SESSION_RESET') {
+      const message =
+        event.reason === 'web_disabled'
+          ? 'Host mematikan Mode Papan Web (PWA) untuk match ini. Lanjutkan bermain lewat Discord #papan-kontrol.'
+          : event.reason === 'stopped'
+            ? 'Permainan dihentikan oleh Host / Admin. Klik 🌐 Buka Papan Web lagi di Discord saat sesi baru dimulai.'
+            : 'Lobby di-reset. Klik 🌐 Buka Papan Web lagi di Discord untuk masuk sesi baru.';
       for (const meta of [...guildSockets]) {
         this.send(meta, {
-          type: 'ERROR',
-          code: 'SESSION_RESET',
-          message: 'Lobby di-reset. Klik 🌐 Buka Papan Web lagi di Discord untuk masuk sesi baru.'
+          type: 'SESSION_STOPPED',
+          reason: event.reason,
+          message
         });
         meta.ws.close(4002, 'Session reset');
       }
@@ -524,6 +555,15 @@ export class LockstepWebServer {
     }
 
     if (!session) return;
+
+    if (event.type === 'CHAT_MESSAGE') {
+      for (const meta of guildSockets) {
+        const player = session.state.players[meta.userId];
+        if (player && player.alive && !player.spectator) continue;
+        this.send(meta, { type: 'CHAT_MESSAGE', payload: event.message });
+      }
+      return;
+    }
 
     const isManualDevTest = session.devTest.enabled && session.devTest.pacingMode === 'manual';
 
@@ -538,6 +578,8 @@ export class LockstepWebServer {
             guildId: event.guildId,
             phaseEndsAtUnix: session.phaseEndsAtUnix,
             isManualDevTest,
+            avatarUrls: session.avatarUrls,
+            cycleStepResults: session.cycleStepResults,
             draft: session.drafts.get(meta.userId)
           }
         );
@@ -553,6 +595,8 @@ export class LockstepWebServer {
           guildId: event.guildId,
           phaseEndsAtUnix: session.phaseEndsAtUnix,
           isManualDevTest,
+          avatarUrls: session.avatarUrls,
+          cycleStepResults: session.cycleStepResults,
           draft: session.drafts.get(meta.userId)
         });
         this.send(meta, {
@@ -578,6 +622,8 @@ export class LockstepWebServer {
           guildId: event.guildId,
           phaseEndsAtUnix: session.phaseEndsAtUnix,
           isManualDevTest,
+          avatarUrls: session.avatarUrls,
+          cycleStepResults: session.cycleStepResults,
           draft: session.drafts.get(meta.userId)
         });
         this.send(meta, { type: 'SESSION_SNAPSHOT', payload: snapshot });

@@ -54,6 +54,7 @@ import type {
   StepIntent,
   StepSimulationResult
 } from '../engine/types.js';
+import type { WebChatMessage } from '../web/protocol.js';
 import { WebTokenStore } from '../web/tokenStore.js';
 import { AvatarCache } from '../renderer/avatarCache.js';
 import { RoundRenderCache } from '../renderer/cache.js';
@@ -103,6 +104,9 @@ export interface GuildSession {
   state: GameState;
   renderCache: RoundRenderCache;
   avatarCache: AvatarCache;
+  avatarUrls: Map<string, string>;
+  cycleStepResults: StepSimulationResult[];
+  graveyardChat: WebChatMessage[];
   drafts: Map<string, PlayerStepDraft>;
   stepEphemerals: Map<string, TrackedEphemeral>;
   panelEphemerals: Map<string, TrackedEphemeral>;
@@ -118,10 +122,11 @@ export interface GuildSession {
 }
 
 export type GameControllerWebEvent =
-  | { type: 'SESSION_RESET'; guildId: string }
+  | { type: 'SESSION_RESET'; guildId: string; reason: 'reset' | 'stopped' | 'web_disabled' }
   | { type: 'SESSION_UPDATED'; guildId: string }
   | { type: 'PHASE_CHANGED'; guildId: string }
   | { type: 'STEP_RESOLVED'; guildId: string; stepResult: StepSimulationResult }
+  | { type: 'CHAT_MESSAGE'; guildId: string; message: WebChatMessage }
   | { type: 'GAME_OVER'; guildId: string };
 
 export class GameController {
@@ -349,6 +354,90 @@ export class GameController {
     return this.threads.getEvilThreadId(guildId);
   }
 
+  public getGraveyardThreadId(guildId: string): string | null {
+    return this.threads.getGraveyardThreadId(guildId);
+  }
+
+  private sanitizeChatText(rawText: string): string {
+    return rawText
+      .replace(/@everyone/gi, '@\u200beveryone')
+      .replace(/@here/gi, '@\u200bhere')
+      .trim()
+      .slice(0, 300);
+  }
+
+  private pushGraveyardChat(session: GuildSession, message: WebChatMessage): void {
+    session.graveyardChat.push(message);
+    if (session.graveyardChat.length > 60) {
+      session.graveyardChat.splice(0, session.graveyardChat.length - 60);
+    }
+  }
+
+  public async sendWebGraveyardChat(
+    guildId: string,
+    userId: string,
+    rawText: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const session = this.sessions.get(guildId);
+    if (!session || session.state.phase === 'LOBBY') {
+      return { ok: false, error: 'Chat Arwah hanya tersedia saat permainan berjalan.' };
+    }
+    const player = session.state.players[userId];
+    if (player && player.alive && !player.spectator) {
+      return { ok: false, error: 'Chat Arwah hanya untuk pemain yang sudah gugur atau penonton.' };
+    }
+    const cleanText = this.sanitizeChatText(rawText);
+    if (!cleanText) {
+      return { ok: false, error: 'Pesan tidak boleh kosong.' };
+    }
+    const senderName = player?.displayName ?? userId;
+    const senderAvatarUrl = session.avatarUrls.get(userId);
+    const msg: WebChatMessage = {
+      id: `chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      channel: 'graveyard',
+      senderId: userId,
+      senderName,
+      ...(senderAvatarUrl ? { senderAvatarUrl } : {}),
+      source: 'pwa',
+      text: cleanText,
+      timestampMs: Date.now()
+    };
+    this.pushGraveyardChat(session, msg);
+    this.emitWebEvent({ type: 'CHAT_MESSAGE', guildId, message: msg });
+    await this.threads.sendGraveyardRelay(guildId, senderName, cleanText);
+    return { ok: true };
+  }
+
+  public handleDiscordGraveyardMessage(
+    guildId: string,
+    payload: {
+      authorId: string;
+      authorName: string;
+      authorAvatarUrl?: string;
+      text: string;
+    }
+  ): void {
+    const session = this.sessions.get(guildId);
+    if (!session) return;
+    const cleanText = this.sanitizeChatText(payload.text);
+    if (!cleanText) return;
+    if (payload.authorAvatarUrl) {
+      session.avatarUrls.set(payload.authorId, payload.authorAvatarUrl);
+    }
+    const msg: WebChatMessage = {
+      id: `dc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      channel: 'graveyard',
+      senderId: payload.authorId,
+      senderName: payload.authorName,
+      ...(payload.authorAvatarUrl ? { senderAvatarUrl: payload.authorAvatarUrl } : {}),
+      source: 'discord',
+      text: cleanText,
+      timestampMs: Date.now()
+    };
+    this.pushGraveyardChat(session, msg);
+    this.emitWebEvent({ type: 'CHAT_MESSAGE', guildId, message: msg });
+  }
+
   public canManageSession(
     guildId: string,
     userId: string,
@@ -498,6 +587,9 @@ export class GameController {
         state: createInitialGameState(createDefaultConfig(), this.map, seed),
         renderCache: new RoundRenderCache(),
         avatarCache: new AvatarCache(),
+        avatarUrls: new Map(),
+        cycleStepResults: [],
+        graveyardChat: [],
         drafts: new Map(),
         stepEphemerals: new Map(),
         panelEphemerals: new Map(),
@@ -555,13 +647,16 @@ export class GameController {
     }
   }
 
-  public async openOrResetLobby(guild: Guild): Promise<void> {
+  public async openOrResetLobby(
+    guild: Guild,
+    resetReason: 'reset' | 'stopped' = 'reset'
+  ): Promise<void> {
     this.guildCache.set(guild.id, guild);
     const binding = this.store.get(guild.id);
     if (!binding) return;
 
     this.tokenStore.revokeGuild(guild.id);
-    this.emitWebEvent({ type: 'SESSION_RESET', guildId: guild.id });
+    this.emitWebEvent({ type: 'SESSION_RESET', guildId: guild.id, reason: resetReason });
 
     const existing = this.sessions.get(guild.id);
     if (existing) {
@@ -569,6 +664,9 @@ export class GameController {
       this.clearAllEphemerals(existing);
       existing.renderCache.clear();
       existing.avatarCache.clear();
+      existing.avatarUrls.clear();
+      existing.cycleStepResults = [];
+      existing.graveyardChat = [];
       existing.drafts.clear();
       existing.disconnectedPlayerIds.clear();
     }
@@ -587,6 +685,9 @@ export class GameController {
       state: createInitialGameState(prevConfig, this.map, seed),
       renderCache: new RoundRenderCache(),
       avatarCache: new AvatarCache(),
+      avatarUrls: new Map(),
+      cycleStepResults: [],
+      graveyardChat: [],
       drafts: new Map(),
       stepEphemerals: new Map(),
       panelEphemerals: new Map(),
@@ -660,6 +761,9 @@ export class GameController {
         this.map.hubNodeId,
         false
       );
+      if (typeof member.displayAvatarURL === 'function') {
+        session.avatarUrls.set(member.id, member.displayAvatarURL({ extension: 'png', size: 64 }));
+      }
     }
     for (const existingId of [...session.state.playerOrder]) {
       const player = session.state.players[existingId];
@@ -695,6 +799,9 @@ export class GameController {
     if (session.state.phase === 'LOBBY') {
       if (joined) {
         session.state = registerPlayer(session.state, member.id, member.displayName, this.map.hubNodeId, false);
+        if (typeof member.displayAvatarURL === 'function') {
+          session.avatarUrls.set(member.id, member.displayAvatarURL({ extension: 'png', size: 64 }));
+        }
         await this.voice.setMemberMuteSafe(member, false, 'Lockstep Lobby open mic');
       } else if (left) {
         session.state = unregisterPlayerInLobby(session.state, member.id);
@@ -761,7 +868,7 @@ export class GameController {
     session.state = updateLobbyConfig(session.state, patch);
     if (wasWebEnabled && !session.state.config.webCompanionEnabled) {
       this.tokenStore.revokeGuild(guild.id);
-      this.emitWebEvent({ type: 'SESSION_RESET', guildId: guild.id });
+      this.emitWebEvent({ type: 'SESSION_RESET', guildId: guild.id, reason: 'web_disabled' });
     } else {
       this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
     }
@@ -839,6 +946,8 @@ export class GameController {
     session.drafts.clear();
     session.renderCache.clear();
     session.avatarCache.clear();
+    session.cycleStepResults = [];
+    session.graveyardChat = [];
     session.disconnectedPlayerIds.clear();
 
     // Pre-fetch Discord avatars ONCE at match start into RAM (skip virtual Bot AI players)
@@ -852,6 +961,9 @@ export class GameController {
         playerId: m.id,
         avatarUrl: m.displayAvatarURL({ extension: 'png', size: 64 })
       }));
+    for (const entry of avatarEntries) {
+      session.avatarUrls.set(entry.playerId, entry.avatarUrl);
+    }
     if (avatarEntries.length > 0) {
       await session.avatarCache.prefetchFromUrls(avatarEntries);
     }
@@ -1175,6 +1287,7 @@ export class GameController {
         unknownSilhouetteLabel: theme.ui.unknownSilhouette
       });
       session.state = nextState;
+      session.cycleStepResults.push(stepResult);
 
       // Pre-render all personal 3-tier WebP folios into RAM
       const corpseNamesByRoom: Record<string, string> = {};
@@ -1252,6 +1365,7 @@ export class GameController {
 
       // Notify pre-return kill victims / explicit witnesses / scream hearers immediately!
       if (cycleReport && cycleReport.forcedReturnResult.kills.length > 0) {
+        session.cycleStepResults.push(cycleReport.forcedReturnResult);
         for (const kill of cycleReport.forcedReturnResult.kills) {
           const isBot = Boolean(session.state.players[kill.victimId]?.isBotAi);
           await this.threads.addEliminatedPlayer(guild.id, kill.victimId, kill.victimName, isBot);
@@ -1520,6 +1634,7 @@ export class GameController {
         highRiskTaskTemplates: theme.ui.highRiskTaskTemplates
       });
       session.drafts.clear();
+      session.cycleStepResults = [];
       session.renderCache.clear();
       await session.renderCache.preRenderInitialCycleMaps(this.map, session.state, {
         themeTitle: theme.title,
@@ -1575,7 +1690,7 @@ export class GameController {
   }
 
   public async stopSession(guild: Guild): Promise<void> {
-    await this.openOrResetLobby(guild);
+    await this.openOrResetLobby(guild, 'stopped');
   }
 
   public async shutdownAll(client: Client): Promise<void> {

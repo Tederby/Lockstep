@@ -66,7 +66,9 @@ export function createLockstepBot(cfg: BotEnvConfig): {
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildVoiceStates,
-      GatewayIntentBits.GuildMembers
+      GatewayIntentBits.GuildMembers,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent
     ]
   });
 
@@ -92,6 +94,18 @@ export function createLockstepBot(cfg: BotEnvConfig): {
 
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
     void controller.handleVoiceStateUpdate(oldState, newState);
+  });
+
+  client.on(Events.MessageCreate, (message) => {
+    if (message.author.bot || !message.guildId) return;
+    if (message.channelId !== controller.getGraveyardThreadId(message.guildId)) return;
+    if (!message.content.trim()) return;
+    controller.handleDiscordGraveyardMessage(message.guildId, {
+      authorId: message.author.id,
+      authorName: message.member?.displayName ?? message.author.username,
+      authorAvatarUrl: message.author.displayAvatarURL({ extension: 'png', size: 64 }),
+      text: message.content
+    });
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {

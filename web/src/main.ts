@@ -10,6 +10,7 @@ import type {
   FloorId,
   RoomGimmickDef,
   ServerToClientMessage,
+  WebChatMessage,
   WebClueLogEntry,
   WebLastSeenTrail,
   WebPlaybackTimeline,
@@ -27,15 +28,19 @@ interface AppUiState {
   snapshot: WebSessionSnapshot | null;
   activeFloor: FloorId;
   selectedRoomId: string | null;
+  hoveredRoomId: string | null;
   previewPath: string[];
   lastPlayerPath: string[];
   lastSeenTrails: WebLastSeenTrail[];
   lastTrailStep: number;
+  selectedReviewStep: number | 'all';
   showTrails: boolean;
   isPlayingBack: boolean;
   pendingFinalized: WebStepFinalizedPayload | null;
   logs: WebClueLogEntry[];
   unreadLogs: boolean;
+  chatMessages: WebChatMessage[];
+  unreadChat: boolean;
   explicitSeenByActor: Record<string, { nodeId: string; cycle: number; step: number }>;
   suspectMarks: Record<string, number>;
   draftKillTargetId?: string;
@@ -64,9 +69,43 @@ function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+function isMeetingPhase(phase: WebSessionSnapshot['phase']): boolean {
+  return phase === 'DAY_REPORT' || phase === 'DISCUSSION_VOTE' || phase === 'VOTE_RESULT';
+}
+
 async function bootstrap(): Promise<void> {
   const adapter = createSessionAdapter();
-  const catalog = await adapter.loadMapCatalog();
+
+  const connPillEl = byId<HTMLElement>('connPill');
+  const phaseLabelEl = byId<HTMLElement>('phaseLabel');
+  const feedbackToastEl = byId<HTMLElement>('feedbackToast');
+  let toastTimer: number | null = null;
+
+  function showToast(message: string, durationMs = 2300): void {
+    feedbackToastEl.textContent = message;
+    feedbackToastEl.classList.add('show');
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+    }
+    toastTimer = window.setTimeout(() => {
+      feedbackToastEl.classList.remove('show');
+      toastTimer = null;
+    }, durationMs);
+  }
+
+  let catalog;
+  try {
+    catalog = await adapter.loadMapCatalog();
+  } catch (err) {
+    const apiHint = adapter.getApiBaseUrl?.() ?? window.location.origin;
+    const reason = err instanceof Error ? err.message : 'Gagal terhubung ke server.';
+    connPillEl.className = 'conn-pill error';
+    connPillEl.textContent = 'Gagal';
+    phaseLabelEl.textContent = 'GAGAL TERHUBUNG';
+    showToast(`Tidak bisa menghubungi ${apiHint} — ${reason}`, 6000);
+    throw err;
+  }
+
   const mapIndex: ClientMapIndex = buildClientMapIndex(catalog.map);
   const gimmickByRoom = new Map<string, RoomGimmickDef>(
     catalog.gimmicks.map((g) => [g.roomId, g])
@@ -74,10 +113,11 @@ async function bootstrap(): Promise<void> {
 
   // DOM refs
   const phaseDotEl = byId<HTMLElement>('phaseDot');
-  const phaseLabelEl = byId<HTMLElement>('phaseLabel');
   const timerLabelEl = byId<HTMLElement>('timerLabel');
   const timerFillEl = byId<HTMLElement>('timerFill');
-  const connPillEl = byId<HTMLElement>('connPill');
+  const objectiveStripTextEl = byId<HTMLElement>('objectiveStripText');
+  const objectiveStripCountEl = byId<HTMLElement>('objectiveStripCount');
+  const meetingStepBarEl = byId<HTMLElement>('meetingStepBar');
   const roleBadgeBtn = byId<HTMLButtonElement>('roleBadgeBtn');
   const roleIconEl = byId<HTMLElement>('roleIcon');
   const roleTextEl = byId<HTMLElement>('roleText');
@@ -101,6 +141,7 @@ async function bootstrap(): Promise<void> {
   const selMetaEl = byId<HTMLElement>('selMeta');
   const gimmickTargetBarEl = byId<HTMLElement>('gimmickTargetBar');
   const devilQuickBarEl = byId<HTMLElement>('devilQuickBar');
+  const quickVoteBarEl = byId<HTMLElement>('quickVoteBar');
   const stayBtn = byId<HTMLButtonElement>('stayBtn');
   const confirmBtn = byId<HTMLButtonElement>('confirmBtn');
   const openDossierBtn = byId<HTMLButtonElement>('openDossierBtn');
@@ -110,6 +151,11 @@ async function bootstrap(): Promise<void> {
   const dossierBodyEl = byId<HTMLElement>('dossierBody');
   const clueFeedEl = byId<HTMLElement>('clueFeed');
   const suspectListEl = byId<HTMLElement>('suspectList');
+  const chatTabBtn = byId<HTMLButtonElement>('chatTabBtn');
+  const chatUnreadDotEl = byId<HTMLElement>('chatUnreadDot');
+  const chatFeedEl = byId<HTMLElement>('chatFeed');
+  const chatFormEl = byId<HTMLFormElement>('chatForm');
+  const chatInputEl = byId<HTMLInputElement>('chatInput');
   const voteCardEl = byId<HTMLElement>('voteCard');
   const voteOptionsEl = byId<HTMLElement>('voteOptions');
   const objectiveHeadingEl = byId<HTMLElement>('objectiveHeading');
@@ -125,6 +171,11 @@ async function bootstrap(): Promise<void> {
   const phaseModalTitleEl = byId<HTMLElement>('phaseModalTitle');
   const phaseModalBodyEl = byId<HTMLElement>('phaseModalBody');
   const phaseModalCloseBtn = byId<HTMLButtonElement>('phaseModalClose');
+  const stoppedModalEl = byId<HTMLElement>('stoppedModal');
+  const stoppedModalTitleEl = byId<HTMLElement>('stoppedModalTitle');
+  const stoppedModalTextEl = byId<HTMLElement>('stoppedModalText');
+  const stoppedPreviewBtn = byId<HTMLButtonElement>('stoppedPreviewBtn');
+  const stoppedCloseBtn = byId<HTMLButtonElement>('stoppedCloseBtn');
 
   if (adapter.mode === 'mock') {
     resetBtn.style.display = 'inline-flex';
@@ -134,10 +185,12 @@ async function bootstrap(): Promise<void> {
     snapshot: null,
     activeFloor: '1F',
     selectedRoomId: null,
+    hoveredRoomId: null,
     previewPath: [],
     lastPlayerPath: [],
     lastSeenTrails: [],
     lastTrailStep: 0,
+    selectedReviewStep: 'all',
     showTrails: true,
     isPlayingBack: false,
     pendingFinalized: null,
@@ -148,13 +201,15 @@ async function bootstrap(): Promise<void> {
         tag: adapter.mode === 'mock' ? 'PREVIEW LOKAL • ?mock=1' : 'LOCKSTEP WEB COMPANION',
         text:
           adapter.mode === 'mock'
-            ? 'Mode preview offline aktif. Tap ruangan tujuan di denah lalu tekan Konfirmasi Langkah untuk melihat animasi simultan 60fps & jejak langkah.'
+            ? 'Mode preview offline aktif. Tap ruangan tujuan di denah lalu tekan Konfirmasi Langkah untuk mencoba animasi 60fps, jejak langkah, dan review Sidang.'
             : 'Terhubung ke sesi Lockstep Discord. Pilih langkah dari denah atau Discord #papan-kontrol secara bersamaan.',
         cycle: 1,
         step: 1
       }
     ],
     unreadLogs: false,
+    chatMessages: [],
+    unreadChat: false,
     explicitSeenByActor: {},
     suspectMarks: {},
     draftIgnoreCorpse: false,
@@ -173,7 +228,14 @@ async function bootstrap(): Promise<void> {
     floorImgEl,
     mapSvgEl,
     (roomId) => selectRoom(roomId),
-    adapter.assetBaseUrl
+    adapter.assetBaseUrl,
+    (roomId) => {
+      if (state.hoveredRoomId === roomId) return;
+      state.hoveredRoomId = roomId;
+      if (!state.isPlayingBack && state.snapshot?.phase === 'ROAMING_STEP' && !state.selectedRoomId) {
+        updateSelectionSummaryText();
+      }
+    }
   );
 
   function showBanner(msg: string, autoHideMs?: number): void {
@@ -206,14 +268,20 @@ async function bootstrap(): Promise<void> {
 
   function selectRoom(roomId: string): void {
     const snap = state.snapshot;
-    if (!snap || state.isPlayingBack || snap.phase !== 'ROAMING_STEP' || !snap.self.alive || snap.self.spectator) {
+    if (
+      !snap ||
+      state.isPlayingBack ||
+      snap.phase !== 'ROAMING_STEP' ||
+      !snap.self.alive ||
+      snap.self.spectator
+    ) {
       return;
     }
     const node = mapIndex.nodeMap.get(roomId);
     if (!node || node.selectable === false) return;
     boardSfx.tap();
     try {
-      navigator.vibrate?.(14);
+      navigator.vibrate?.(12);
     } catch {
       // ignore unsupported vibrate
     }
@@ -275,15 +343,19 @@ async function bootstrap(): Promise<void> {
       state.lastSeenTrails = [];
       state.lastTrailStep = 0;
       state.lastPlayerPath = [];
+      state.selectedReviewStep = 'all';
       state.draftKillTargetId = undefined;
       state.draftStalkTargetId = undefined;
       state.draftBlackoutRoomId = undefined;
       state.draftGimmickPlayerId = undefined;
     }
 
+    if (snapshot.phase === 'ROAMING_STEP') {
+      state.selectedReviewStep = 'all';
+    }
+
     state.snapshot = snapshot;
 
-    // Record currently visible roommates into Papan Tersangka
     for (const mate of snapshot.self.visibleRoommates) {
       state.explicitSeenByActor[mate.id] = {
         nodeId: snapshot.self.currentRoomId,
@@ -305,12 +377,12 @@ async function bootstrap(): Promise<void> {
     }
 
     const curNode = mapIndex.nodeMap.get(snapshot.self.currentRoomId);
-    if (curNode && !state.isPlayingBack && resetSelection) {
+    if (curNode && !state.isPlayingBack && resetSelection && !snapshot.canViewOmniscient) {
       state.activeFloor = curNode.floor;
     }
 
     renderAll();
-    if (resetSelection) focusPlayer();
+    if (resetSelection && !snapshot.canViewOmniscient) focusPlayer();
   }
 
   function applyFinalizedStep(payload: WebStepFinalizedPayload): void {
@@ -341,13 +413,15 @@ async function bootstrap(): Promise<void> {
       payload.lastSeenTrails.length > 0
         ? `Jejak Langkah ${payload.step}: ${expCount} papasan, ${impCount} implisit.`
         : `Langkah ${payload.step} selesai.`;
-    showBanner(msg, 3500);
+    showBanner(msg, 3200);
   }
 
   function startPlayback(timeline: WebPlaybackTimeline): void {
     if (!state.snapshot) return;
     state.isPlayingBack = true;
-    state.activeFloor = timeline.viewerInitialFloor;
+    if (!state.snapshot.canViewOmniscient) {
+      state.activeFloor = timeline.viewerInitialFloor;
+    }
     showBanner(`Langkah ${timeline.step} — Semua bidak bergerak serentak...`);
     renderHUD();
 
@@ -386,6 +460,27 @@ async function bootstrap(): Promise<void> {
     );
   }
 
+  function handleSessionStopped(
+    reason: 'reset' | 'stopped' | 'web_disabled',
+    message: string
+  ): void {
+    renderer.stopPlayback();
+    state.isPlayingBack = false;
+    state.pendingFinalized = null;
+    setDrama('');
+    hideBanner();
+    phaseModalEl.style.display = 'none';
+    stoppedModalTitleEl.textContent =
+      reason === 'web_disabled'
+        ? 'Mode PWA Dinonaktifkan'
+        : reason === 'stopped'
+          ? 'Permainan Dihentikan'
+          : 'Lobby Di-reset';
+    stoppedModalTextEl.textContent = message;
+    stoppedModalEl.style.display = 'grid';
+    boardSfx.alert();
+  }
+
   function handleServerMessage(msg: ServerToClientMessage): void {
     if (msg.type === 'SESSION_SNAPSHOT') {
       applySnapshot(msg.payload, state.snapshot === null);
@@ -394,7 +489,6 @@ async function bootstrap(): Promise<void> {
 
     if (msg.type === 'PHASE_CHANGED') {
       if (state.isPlayingBack) {
-        // Let playback conclude smoothly; attach snapshot to pendingFinalized if queued
         if (state.pendingFinalized) {
           state.pendingFinalized = { ...state.pendingFinalized, snapshot: msg.payload.snapshot };
         } else {
@@ -409,8 +503,8 @@ async function bootstrap(): Promise<void> {
       if (msg.payload.phase === 'DAY_REPORT' || msg.payload.phase === 'DISCUSSION_VOTE') {
         boardSfx.alert();
         setDrama('scream');
-        window.setTimeout(() => setDrama(''), 700);
-        showBanner('Kembali ke Ruang Sidang — Diskusi & Voting di VC', 4000);
+        window.setTimeout(() => setDrama(''), 650);
+        showBanner('Kembali ke Ruang Sidang — Snapshot langkah siap ditinjau', 4000);
       }
       return;
     }
@@ -429,9 +523,115 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
+    if (msg.type === 'CHAT_HISTORY') {
+      state.chatMessages = [...msg.payload];
+      renderChat();
+      return;
+    }
+
+    if (msg.type === 'CHAT_MESSAGE') {
+      state.chatMessages.push(msg.payload);
+      if (state.chatMessages.length > 80) {
+        state.chatMessages.splice(0, state.chatMessages.length - 80);
+      }
+      if (dossierBodyEl.dataset['show'] !== 'chat') {
+        state.unreadChat = true;
+      }
+      renderChat();
+      return;
+    }
+
+    if (msg.type === 'SESSION_STOPPED') {
+      handleSessionStopped(msg.reason, msg.message);
+      return;
+    }
+
     if (msg.type === 'ERROR') {
       boardSfx.alert();
+      showToast(`⚠️ ${msg.message}`, 4000);
       showBanner(`⚠️ ${msg.message}`, 4500);
+    }
+  }
+
+  function renderObjectiveStrip(snap: WebSessionSnapshot): void {
+    const alivePlayers = snap.players.filter((p) => p.alive && !p.spectator);
+    let countText = '';
+    if (snap.phase === 'BRIEFING_MEETING') {
+      const ready = alivePlayers.filter((p) => p.readyToRoam).length;
+      countText = `${ready}/${alivePlayers.length} siap`;
+    } else if (snap.phase === 'ROAMING_STEP') {
+      const submitted = alivePlayers.filter((p) => p.hasSubmittedStep).length;
+      countText = `${submitted}/${alivePlayers.length} pilih`;
+    } else if (snap.phase === 'DISCUSSION_VOTE') {
+      const voted = alivePlayers.filter((p) => p.hasVoted).length;
+      countText = `${voted}/${alivePlayers.length} vote`;
+    }
+    objectiveStripCountEl.textContent = countText;
+    objectiveStripCountEl.style.display = countText ? 'inline-block' : 'none';
+
+    if (snap.canViewOmniscient && snap.spectatorIntel) {
+      objectiveStripTextEl.textContent = '👁️ Mode Pengamat (Omniscient) — Semua posisi & rute Devil terlihat';
+      return;
+    }
+    if (snap.self.role === 'devil' && snap.self.devilIntel) {
+      const radar = snap.self.devilIntel.highRiskTaskRoomIds
+        .map((rid) => mapIndex.nodeMap.get(rid)?.shortLabel ?? rid)
+        .join(', ');
+      const killBadge = snap.self.devilIntel.cycleKillUsed ? 'Kill habis' : 'Kill siap';
+      objectiveStripTextEl.textContent = radar
+        ? `🩸 Devil (${killBadge}) • Radar Tugas Tinggi: ${radar}`
+        : `🩸 Devil (${killBadge}) • Tidak ada tugas tinggi tersisa`;
+      return;
+    }
+    if (snap.self.currentTask && !snap.self.currentTask.completed) {
+      const tNode = mapIndex.nodeMap.get(snap.self.currentTask.roomId);
+      const tLabel = tNode ? `${tNode.shortLabel} (${tNode.floor})` : snap.self.currentTask.roomId;
+      const risk = snap.self.currentTask.risk === 'high' ? ' • RISIKO TINGGI' : '';
+      objectiveStripTextEl.textContent = `🔧 Tugas: ${snap.self.currentTask.taskTitle} → ${tLabel}${risk}`;
+      return;
+    }
+    objectiveStripTextEl.textContent = snap.self.alive
+      ? '🛡️ Amati pergerakan, gunakan gimmick ruangan & catat jejak untuk Sidang.'
+      : '👻 Gugur — pantau jalannya permainan & ngobrol di tab Arwah.';
+  }
+
+  function renderMeetingStepBar(snap: WebSessionSnapshot): void {
+    const steps = snap.cycleStepSnapshots ?? [];
+    if (!isMeetingPhase(snap.phase) || steps.length === 0 || state.isPlayingBack) {
+      meetingStepBarEl.style.display = 'none';
+      meetingStepBarEl.innerHTML = '';
+      return;
+    }
+
+    meetingStepBarEl.style.display = 'flex';
+    meetingStepBarEl.innerHTML = '';
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = `step-chip${state.selectedReviewStep === 'all' ? ' active' : ''}`;
+    allBtn.textContent = `Semua (${steps.length}L)`;
+    allBtn.addEventListener('click', () => {
+      boardSfx.tap();
+      state.selectedReviewStep = 'all';
+      renderAll();
+    });
+    meetingStepBarEl.appendChild(allBtn);
+
+    for (const s of steps) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `step-chip${state.selectedReviewStep === s.step ? ' active' : ''}`;
+      btn.textContent = s.isForcedReturn ? `L${s.step} (Kembali)` : `L${s.step}`;
+      btn.addEventListener('click', () => {
+        boardSfx.tap();
+        state.selectedReviewStep = s.step;
+        const endNode = mapIndex.nodeMap.get(s.viewerEndRoomId);
+        if (endNode && !snap.canViewOmniscient) {
+          state.activeFloor = endNode.floor;
+        }
+        renderAll();
+      });
+      meetingStepBarEl.appendChild(btn);
     }
   }
 
@@ -452,14 +652,14 @@ async function bootstrap(): Promise<void> {
         badge.style.display = 'inline-block';
         badge.className = 'tab-badge target';
         badge.textContent = 'Tujuan';
-      } else if (currNode && currNode.floor === f) {
+      } else if (currNode && currNode.floor === f && !snap?.canViewOmniscient) {
         badge.style.display = 'inline-block';
         badge.className = 'tab-badge';
-        badge.textContent = trailCount > 0 ? `Posisi • ${trailCount}↗` : 'Posisi';
+        badge.textContent = trailCount > 0 ? `${trailCount}↗` : 'Posisi';
       } else if (trailCount > 0) {
         badge.style.display = 'inline-block';
         badge.className = 'tab-badge target';
-        badge.textContent = `${trailCount} Jejak`;
+        badge.textContent = `${trailCount}↗`;
       } else {
         badge.style.display = 'none';
       }
@@ -467,7 +667,12 @@ async function bootstrap(): Promise<void> {
   }
 
   function renderGimmickTargetBar(snap: WebSessionSnapshot): void {
-    if (state.isPlayingBack || snap.phase !== 'ROAMING_STEP' || !snap.self.alive || snap.self.spectator) {
+    if (
+      state.isPlayingBack ||
+      snap.phase !== 'ROAMING_STEP' ||
+      !snap.self.alive ||
+      snap.self.spectator
+    ) {
       gimmickTargetBarEl.style.display = 'none';
       gimmickTargetBarEl.innerHTML = '';
       return;
@@ -567,18 +772,19 @@ async function bootstrap(): Promise<void> {
         boardSfx.tap();
         if (isPreReturnWindow) {
           const nextTarget = selected ? '' : target.id;
-          adapter.submitStepIntent({
-            destinationRoomId: 'STAY',
-            killTargetId: nextTarget
-          });
-          showBanner(
+          adapter.submitStepIntent({ destinationRoomId: 'STAY', killTargetId: nextTarget });
+          showToast(
             nextTarget
               ? `🗡️ Kill Pra-Kembali dikunci: ${target.displayName}`
-              : '↩️ Kill Pra-Kembali dibatalkan.',
-            2800
+              : '↩️ Kill Pra-Kembali dibatalkan.'
           );
         } else {
           state.draftKillTargetId = selected ? undefined : target.id;
+          showToast(
+            state.draftKillTargetId
+              ? `🗡️ Target kill dipilih: ${target.displayName}`
+              : '↩️ Target kill dibatalkan.'
+          );
           renderHUD();
         }
       });
@@ -589,7 +795,7 @@ async function bootstrap(): Promise<void> {
       const ignoreBtn = document.createElement('button');
       ignoreBtn.type = 'button';
       ignoreBtn.className = `mini-action${state.draftIgnoreCorpse ? ' selected' : ''}`;
-      ignoreBtn.textContent = state.draftIgnoreCorpse ? '✅ Abaikan Mayat: ON' : '🙈 Abaikan Mayat';
+      ignoreBtn.textContent = state.draftIgnoreCorpse ? '✅ Abaikan Mayat' : '🙈 Abaikan Mayat';
       ignoreBtn.addEventListener('click', () => {
         boardSfx.tap();
         state.draftIgnoreCorpse = !state.draftIgnoreCorpse;
@@ -607,7 +813,7 @@ async function bootstrap(): Promise<void> {
           stalkSelect.setAttribute('aria-label', 'Buntuti Target 1 Langkah');
           const emptyOpt = document.createElement('option');
           emptyOpt.value = '';
-          emptyOpt.textContent = '👣 Buntuti 1 langkah (opsional)';
+          emptyOpt.textContent = '👣 Buntuti 1 langkah';
           stalkSelect.appendChild(emptyOpt);
           for (const target of stalkTargets) {
             const opt = document.createElement('option');
@@ -631,6 +837,35 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  function renderQuickVoteBar(snap: WebSessionSnapshot): void {
+    if (snap.phase !== 'DISCUSSION_VOTE' || !snap.self.alive || snap.self.spectator) {
+      quickVoteBarEl.style.display = 'none';
+      quickVoteBarEl.innerHTML = '';
+      return;
+    }
+
+    quickVoteBarEl.style.display = 'flex';
+    quickVoteBarEl.innerHTML = '';
+    const choices: Array<{ id: string; label: string }> = [
+      { id: 'SKIP', label: '⏭️ Skip' },
+      ...snap.players
+        .filter((p) => p.alive && !p.spectator)
+        .map((p) => ({ id: p.id, label: `🗳️ ${p.displayName}` }))
+    ];
+    for (const c of choices) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mini-action';
+      btn.textContent = c.label;
+      btn.addEventListener('click', () => {
+        boardSfx.confirm();
+        adapter.castVote(c.id);
+        showToast(`Suara anonim tercatat (${c.label})`);
+      });
+      quickVoteBarEl.appendChild(btn);
+    }
+  }
+
   function renderAdvisorCard(snap: WebSessionSnapshot): void {
     const recs = snap.self.stepRecommendations ?? [];
     if (recs.length === 0) {
@@ -638,7 +873,6 @@ async function bootstrap(): Promise<void> {
       advisorListEl.innerHTML = '';
       return;
     }
-
     advisorCardEl.style.display = 'block';
     advisorListEl.innerHTML = '';
     for (const rec of recs) {
@@ -659,9 +893,7 @@ async function bootstrap(): Promise<void> {
         const targetRoomId = rec.roomId;
         btn.addEventListener('click', () => {
           const node = mapIndex.nodeMap.get(targetRoomId);
-          if (node) {
-            state.activeFloor = node.floor;
-          }
+          if (node) state.activeFloor = node.floor;
           selectRoom(targetRoomId);
           dossierPanelEl.classList.remove('open');
           if (node) gestures.focusOnX(node.x);
@@ -780,6 +1012,43 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  function renderChat(): void {
+    const snap = state.snapshot;
+    const canUseChat = Boolean(snap && (!snap.self.alive || snap.self.spectator) && snap.phase !== 'LOBBY');
+    chatTabBtn.style.display = canUseChat ? 'inline-block' : 'none';
+    chatUnreadDotEl.style.display = canUseChat && state.unreadChat ? 'inline-block' : 'none';
+
+    if (!canUseChat) {
+      if (dossierBodyEl.dataset['show'] === 'chat') {
+        dossierBodyEl.dataset['show'] = 'log';
+        document.querySelectorAll<HTMLButtonElement>('[data-go]').forEach((t) => {
+          t.classList.toggle('on', t.dataset['go'] === 'log');
+        });
+      }
+      return;
+    }
+
+    chatFeedEl.innerHTML = '';
+    for (const msg of state.chatMessages) {
+      const bubble = document.createElement('div');
+      bubble.className = `chat-bubble${msg.source === 'discord' ? ' from-discord' : ''}`;
+      const meta = document.createElement('div');
+      meta.className = 'chat-bubble-meta';
+      const sender = document.createElement('span');
+      sender.textContent = `${msg.source === 'discord' ? 'Discord' : 'PWA'} • ${msg.senderName}`;
+      const time = document.createElement('span');
+      const d = new Date(msg.timestampMs);
+      time.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      meta.append(sender, time);
+
+      const body = document.createElement('div');
+      body.textContent = msg.text;
+      bubble.append(meta, body);
+      chatFeedEl.appendChild(bubble);
+    }
+    chatFeedEl.scrollTop = chatFeedEl.scrollHeight;
+  }
+
   function renderSuspects(snap: WebSessionSnapshot): void {
     suspectListEl.innerHTML = '';
     const others = snap.players.filter((p) => p.id !== snap.self.id && !p.spectator);
@@ -789,21 +1058,57 @@ async function bootstrap(): Promise<void> {
       const [cls, label] = SUSPECT_MARKS[markIdx]!;
       const row = document.createElement('div');
       row.className = 'suspect-row';
-      const seenNode = seen ? mapIndex.nodeMap.get(seen.nodeId) : undefined;
-      const statusSuffix = p.alive ? '' : ` · 💀 Gugur S${p.deathCycle ?? '?'}`;
-      const where = seen && seenNode
-        ? `${seenNode.shortLabel} · S${seen.cycle} L${seen.step}${statusSuffix}`
-        : `Belum terlihat jelas${statusSuffix}`;
 
-      row.innerHTML = `<span class="dot-swatch" style="background:${p.color}"></span>
-        <span class="suspect-info"><b>${p.displayName}</b><small>${where}</small></span>
-        <button type="button" class="mark-btn ${cls}" aria-label="Tandai ${p.displayName}">${label}</button>`;
-      const btn = row.querySelector('button')!;
+      const avatarDiv = document.createElement('div');
+      avatarDiv.className = 'suspect-avatar';
+      avatarDiv.style.background = p.color;
+      if (p.avatarUrl) {
+        const img = document.createElement('img');
+        img.src = p.avatarUrl;
+        img.alt = '';
+        img.addEventListener('error', () => {
+          img.remove();
+          avatarDiv.textContent = p.initials;
+        });
+        avatarDiv.appendChild(img);
+      } else {
+        avatarDiv.textContent = p.initials;
+      }
+
+      const info = document.createElement('span');
+      info.className = 'suspect-info';
+      const nameB = document.createElement('b');
+      const statusIcon = !p.alive
+        ? ' 💀'
+        : p.hasSubmittedStep
+          ? ' ✅'
+          : p.hasVoted
+            ? ' 🗳️'
+            : p.readyToRoam
+              ? ' ✅'
+              : '';
+      nameB.textContent = `${p.displayName}${statusIcon}`;
+      const small = document.createElement('small');
+      const seenNode = seen ? mapIndex.nodeMap.get(seen.nodeId) : undefined;
+      const statusSuffix = p.alive ? '' : ` · Gugur S${p.deathCycle ?? '?'}`;
+      small.textContent =
+        seen && seenNode
+          ? `${seenNode.shortLabel} · S${seen.cycle} L${seen.step}${statusSuffix}`
+          : `Belum terlihat jelas${statusSuffix}`;
+      info.append(nameB, small);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `mark-btn ${cls}`;
+      btn.setAttribute('aria-label', `Tandai ${p.displayName}`);
+      btn.textContent = label;
       btn.addEventListener('click', () => {
         boardSfx.tap();
         state.suspectMarks[p.id] = (markIdx + 1) % SUSPECT_MARKS.length;
         renderSuspects(snap);
       });
+
+      row.append(avatarDiv, info, btn);
       suspectListEl.appendChild(row);
     }
   }
@@ -831,9 +1136,38 @@ async function bootstrap(): Promise<void> {
       btn.addEventListener('click', () => {
         boardSfx.confirm();
         adapter.castVote(t.id);
-        showBanner(`Suara anonim tercatat (${t.id === 'SKIP' ? 'Skip' : t.label.replace('🗳️ Vote ', '')})`, 3000);
+        showToast(`Suara anonim tercatat (${t.label})`);
       });
       voteOptionsEl.appendChild(btn);
+    }
+  }
+
+  function updateSelectionSummaryText(): void {
+    const snap = state.snapshot;
+    if (!snap) return;
+    const currNode = mapIndex.nodeMap.get(snap.self.currentRoomId);
+    const previewNodeId = state.selectedRoomId ?? state.hoveredRoomId;
+    const selNode = previewNodeId ? mapIndex.nodeMap.get(previewNodeId) : undefined;
+
+    if (selNode) {
+      const isStay = selNode.id === snap.self.currentRoomId;
+      const gimmick = gimmickByRoom.get(selNode.id);
+      selRoomNameEl.textContent = isStay
+        ? `Diam di ${selNode.shortLabel}`
+        : `→ ${selNode.shortLabel} (${selNode.floor})`;
+      selRoomHintEl.textContent = gimmick
+        ? `${gimmick.name}: ${gimmick.shortDesc}`
+        : `Ruangan reguler • Dari ${currNode?.shortLabel ?? snap.self.currentRoomId}`;
+      const ticks = state.selectedRoomId ? Math.max(0, state.previewPath.length - 1) : 0;
+      selMetaEl.textContent = state.selectedRoomId
+        ? isStay
+          ? 'Tidak pindah'
+          : `${ticks} ruas`
+        : 'Preview';
+    } else {
+      selRoomNameEl.textContent = 'Tap ruangan tujuan di denah';
+      selRoomHintEl.textContent = `Posisimu: ${currNode?.shortLabel ?? snap.self.currentRoomId} (${currNode?.floor ?? '1F'})`;
+      selMetaEl.textContent = snap.self.submittedDestinationRoomId ? 'Terkunci' : 'Pilih tujuan';
     }
   }
 
@@ -842,36 +1176,46 @@ async function bootstrap(): Promise<void> {
     if (!snap) return;
 
     const currNode = mapIndex.nodeMap.get(snap.self.currentRoomId);
-    const selNode = state.selectedRoomId ? mapIndex.nodeMap.get(state.selectedRoomId) : undefined;
     const isDevil = snap.self.role === 'devil';
 
     phaseDotEl.className = `phase-dot${state.isPlayingBack ? ' resolving' : ''}`;
     const phaseTextMap: Record<WebSessionSnapshot['phase'], string> = {
       LOBBY: 'LOBBY MENUNGGU',
-      BRIEFING_MEETING: `SIKLUS ${snap.cycle} • RAPAT AWAL`,
-      ROAMING_STEP: `SIKLUS ${snap.cycle} • LANGKAH ${snap.step}/${snap.maxSteps}`,
-      ROAMING_PAUSE: `SIKLUS ${snap.cycle} • JEDA L${snap.step}`,
-      DAY_REPORT: `SIKLUS ${snap.cycle} • LAPORAN SIDANG`,
-      DISCUSSION_VOTE: `SIKLUS ${snap.cycle} • VOTING ANONIM`,
-      VOTE_RESULT: `SIKLUS ${snap.cycle} • PUTUSAN SIDANG`,
-      GAME_OVER: 'PERMAINAN SELESAI'
+      BRIEFING_MEETING: `S${snap.cycle} • RAPAT AWAL`,
+      ROAMING_STEP: `S${snap.cycle} • LANGKAH ${snap.step}/${snap.maxSteps}`,
+      ROAMING_PAUSE: `S${snap.cycle} • JEDA L${snap.step}`,
+      DAY_REPORT: `S${snap.cycle} • LAPORAN`,
+      DISCUSSION_VOTE: `S${snap.cycle} • VOTING`,
+      VOTE_RESULT: `S${snap.cycle} • PUTUSAN`,
+      GAME_OVER: 'SELESAI'
     };
     phaseLabelEl.textContent = phaseTextMap[snap.phase];
     updateTimerUI();
 
     roleBadgeBtn.className = `ink-btn ${isDevil ? 'active-devil' : 'active-good'}`;
-    roleIconEl.textContent = snap.self.spectator ? '👀' : isDevil ? '🩸' : '🛡️';
-    roleTextEl.textContent = snap.self.spectator
-      ? 'Penonton'
-      : isDevil
-        ? 'Devil'
-        : snap.self.role === 'civilian'
-          ? 'Tahanan'
-          : 'Menunggu';
+    roleIconEl.textContent = snap.canViewOmniscient
+      ? '👁️'
+      : snap.self.spectator
+        ? '👀'
+        : isDevil
+          ? '🩸'
+          : '🛡️';
+    roleTextEl.textContent = snap.canViewOmniscient
+      ? 'Pengamat'
+      : snap.self.spectator
+        ? 'Penonton'
+        : isDevil
+          ? 'Devil'
+          : snap.self.role === 'civilian'
+            ? 'Tahanan'
+            : 'Menunggu';
 
+    renderObjectiveStrip(snap);
+    renderMeetingStepBar(snap);
     renderFloorTabs();
     renderGimmickTargetBar(snap);
     renderDevilQuickBar(snap);
+    renderQuickVoteBar(snap);
 
     if (state.isPlayingBack) {
       selRoomNameEl.textContent = 'Semua bidak bergerak serentak...';
@@ -898,69 +1242,74 @@ async function bootstrap(): Promise<void> {
       selRoomNameEl.textContent = 'Rapat & Voting Anonim';
       selRoomHintEl.textContent =
         adapter.mode === 'mock'
-          ? 'Klik tombol kanan untuk lanjut ke siklus berikutnya atau buka tab Info untuk vote'
-          : 'Buka tab Info di Dossier untuk memilih target voting anonim';
+          ? 'Tinjau snapshot L1–L3 di atas peta, lalu klik lanjut siklus'
+          : 'Tinjau snapshot L1–L3 di atas peta & vote dari baris cepat di bawah';
       selMetaEl.textContent = 'VC Terbuka';
       stayBtn.disabled = true;
       confirmBtn.disabled = false;
       confirmBtn.textContent =
-        adapter.mode === 'mock' ? 'LANJUT SIKLUS BERIKUTNYA →' : 'BUKA PANEL VOTING';
+        adapter.mode === 'mock' ? 'LANJUT SIKLUS →' : 'PANEL VOTING';
     } else if (snap.phase === 'ROAMING_STEP' && snap.self.alive && !snap.self.spectator) {
-      if (selNode) {
-        const isStay = selNode.id === snap.self.currentRoomId;
-        const gimmick = gimmickByRoom.get(selNode.id);
-        selRoomNameEl.textContent = isStay
-          ? `Diam di ${selNode.shortLabel}`
-          : `→ ${selNode.shortLabel} (${selNode.floor})`;
-        selRoomHintEl.textContent = gimmick
-          ? `${gimmick.name}: ${gimmick.shortDesc}`
-          : `Ruangan reguler • Dari ${currNode?.shortLabel ?? snap.self.currentRoomId}`;
-        const ticks = Math.max(0, state.previewPath.length - 1);
-        selMetaEl.textContent = isStay ? 'Tidak pindah' : `${ticks} ruas jalur`;
-        stayBtn.disabled = false;
+      updateSelectionSummaryText();
+      stayBtn.disabled = false;
+      if (state.selectedRoomId) {
+        const isStay = state.selectedRoomId === snap.self.currentRoomId;
+        const selNode = mapIndex.nodeMap.get(state.selectedRoomId);
         confirmBtn.disabled = false;
         confirmBtn.textContent = isStay
           ? 'KONFIRMASI DIAM'
-          : `JALAN KE ${selNode.shortLabel.toUpperCase()}`;
+          : `JALAN KE ${(selNode?.shortLabel ?? state.selectedRoomId).toUpperCase()}`;
       } else {
-        selRoomNameEl.textContent = 'Tap ruangan tujuan di denah';
-        selRoomHintEl.textContent = `Posisimu: ${currNode?.shortLabel ?? snap.self.currentRoomId} (${currNode?.floor ?? '1F'})`;
-        selMetaEl.textContent = snap.self.submittedDestinationRoomId ? 'Terkunci' : 'Pilih tujuan';
-        stayBtn.disabled = false;
         confirmBtn.disabled = true;
         confirmBtn.textContent = 'KONFIRMASI LANGKAH';
       }
     } else {
-      selRoomNameEl.textContent = snap.self.alive ? 'Menunggu fase berikutnya...' : 'Kamu telah gugur';
-      selRoomHintEl.textContent = `Posisi terakhir: ${currNode?.shortLabel ?? snap.self.currentRoomId}`;
+      selRoomNameEl.textContent = snap.canViewOmniscient
+        ? 'Mode Pengamat Aktif'
+        : snap.self.alive
+          ? 'Menunggu fase berikutnya...'
+          : 'Kamu telah gugur';
+      selRoomHintEl.textContent = snap.canViewOmniscient
+        ? 'Seluruh posisi pemain hidup & rute Devil terlihat di peta'
+        : `Posisi terakhir: ${currNode?.shortLabel ?? snap.self.currentRoomId}`;
       selMetaEl.textContent = snap.phase;
       stayBtn.disabled = true;
       confirmBtn.disabled = true;
       confirmBtn.textContent = 'MENUNGGU...';
     }
 
-    // Objective & Devil Info cards
     if (isDevil && snap.self.devilIntel) {
       objectiveHeadingEl.textContent = 'Objektif Devil';
       const radarNames = snap.self.devilIntel.highRiskTaskRoomIds
         .map((rid) => mapIndex.nodeMap.get(rid)?.shortLabel ?? rid)
         .join(', ');
+      const soloNames = snap.self.devilIntel.previousStepSoloRooms
+        .map((rid) => mapIndex.nodeMap.get(rid)?.shortLabel ?? rid)
+        .join(', ');
       objectiveTextEl.textContent = radarNames
-        ? `Pantau Radar Task Berisiko: ${radarNames}. Gunakan Saklar Sektor untuk Blackout atau eksekusi target yang sendirian.`
+        ? `Pantau Radar Task Berisiko: ${radarNames}. Gunakan Saklar Sektor untuk Blackout atau eksekusi target sendirian.`
         : 'Tidak ada Task Risiko Tinggi tersisa. Ciptakan alibi kuat sebelum Rapat Sidang.';
 
       devilInfoCardEl.style.display = 'block';
       const mates = snap.self.devilIntel.teammates
         .map((m) => `${m.displayName} (${mapIndex.nodeMap.get(m.currentRoomId)?.shortLabel ?? m.currentRoomId})`)
         .join(', ');
+      const witnessTxt =
+        snap.self.devilIntel.witnessAlerts.length > 0
+          ? snap.self.devilIntel.witnessAlerts
+              .map((w) => `${w.witnessDisplayName} (${w.clueTier === 'explicit' ? 'eksplisit' : 'implisit'})`)
+              .join(', ')
+          : '0 saksi';
       devilInfoContentEl.textContent =
-        `Kuota Kill Siklus: ${snap.self.devilIntel.cycleKillUsed ? 'Terpakai' : 'Tersedia'}` +
-        (mates ? ` • Rekan Devil: ${mates}` : '');
+        `Kuota Kill: ${snap.self.devilIntel.cycleKillUsed ? 'Terpakai' : 'Tersedia'} • Saksi: ${witnessTxt}` +
+        (soloNames ? ` • Solo Lalu: ${soloNames}` : '') +
+        (mates ? ` • Rekan: ${mates}` : '');
     } else {
       devilInfoCardEl.style.display = 'none';
       objectiveHeadingEl.textContent = 'Objektif Tahanan';
       if (snap.self.currentTask) {
-        const tRoom = mapIndex.nodeMap.get(snap.self.currentTask.roomId)?.shortLabel ?? snap.self.currentTask.roomId;
+        const tRoom =
+          mapIndex.nodeMap.get(snap.self.currentTask.roomId)?.shortLabel ?? snap.self.currentTask.roomId;
         objectiveTextEl.textContent = snap.self.currentTask.completed
           ? `Tugas "${snap.self.currentTask.taskTitle}" selesai! Kumpulkan alibi dan amati pergerakan di sekitarmu.`
           : `Selesaikan "${snap.self.currentTask.taskTitle}" di ${tRoom} (${snap.self.currentTask.risk === 'high' ? 'Risiko Tinggi' : 'Normal'}).`;
@@ -974,21 +1323,23 @@ async function bootstrap(): Promise<void> {
     renderAdvisorCard(snap);
     renderVoteCard(snap);
     renderSuspects(snap);
+    renderChat();
 
     clueFeedEl.innerHTML = '';
     for (const log of state.logs) {
       const div = document.createElement('div');
       div.className = `clue-item ${log.kind}`;
-      div.innerHTML = `<div class="clue-tag">${log.tag}</div><div>${log.text}</div>`;
+      const tag = document.createElement('div');
+      tag.className = 'clue-tag';
+      tag.textContent = log.tag;
+      const body = document.createElement('div');
+      body.textContent = log.text;
+      div.append(tag, body);
       clueFeedEl.appendChild(div);
     }
 
-    unreadDotEl.classList.toggle('show', state.unreadLogs);
+    unreadDotEl.classList.toggle('show', state.unreadLogs || state.unreadChat);
     trailToggleBtn.classList.toggle('active', state.showTrails);
-    trailToggleBtn.innerHTML =
-      state.lastTrailStep > 0
-        ? `<span>↗</span><span>Jejak L${state.lastTrailStep} (${state.lastSeenTrails.length})</span>`
-        : `<span>↗</span><span>Jejak</span>`;
   }
 
   function renderAll(): void {
@@ -1002,7 +1353,9 @@ async function bootstrap(): Promise<void> {
         lastPlayerPath: state.lastPlayerPath,
         lastSeenTrails: state.lastSeenTrails,
         showTrails: state.showTrails,
-        isPlayingBack: false
+        isPlayingBack: false,
+        meetingReviewSteps: state.snapshot.cycleStepSnapshots,
+        selectedReviewStep: state.selectedReviewStep
       });
     }
     renderHUD();
@@ -1017,7 +1370,11 @@ async function bootstrap(): Promise<void> {
       if (!floor) return;
       state.activeFloor = floor;
       renderAll();
-      if (state.snapshot && mapIndex.nodeMap.get(state.snapshot.self.currentRoomId)?.floor === floor) {
+      if (
+        state.snapshot &&
+        !state.snapshot.canViewOmniscient &&
+        mapIndex.nodeMap.get(state.snapshot.self.currentRoomId)?.floor === floor
+      ) {
         focusPlayer();
       }
     });
@@ -1045,6 +1402,7 @@ async function bootstrap(): Promise<void> {
     if (snap.phase === 'BRIEFING_MEETING') {
       boardSfx.confirm();
       adapter.toggleBriefingReady();
+      showToast('Status Siap Roaming diperbarui');
       return;
     }
 
@@ -1052,6 +1410,7 @@ async function bootstrap(): Promise<void> {
       boardSfx.tap();
       if (adapter.mode === 'mock' && adapter.advanceMockCycle) {
         adapter.advanceMockCycle();
+        showToast('Memulai siklus berikutnya');
       } else {
         dossierPanelEl.classList.add('open');
         dossierBodyEl.dataset['show'] = 'info';
@@ -1065,6 +1424,7 @@ async function bootstrap(): Promise<void> {
     if (snap.phase === 'ROAMING_STEP') {
       const destId = state.selectedRoomId ?? snap.self.currentRoomId;
       const isStay = destId === snap.self.currentRoomId;
+      const destName = mapIndex.nodeMap.get(destId)?.shortLabel ?? destId;
       boardSfx.confirm();
       adapter.submitStepIntent({
         destinationRoomId: isStay ? 'STAY' : destId,
@@ -1074,20 +1434,32 @@ async function bootstrap(): Promise<void> {
         gimmickTargetPlayerId: state.draftGimmickPlayerId,
         gimmickTargetRoomId: state.draftBlackoutRoomId
       });
+      showToast(isStay ? '🔒 Diam di tempat terkunci' : `🔒 Tujuan terkunci: ${destName}`);
       showBanner('Langkah dikunci — menunggu pemain lain...', 3000);
     }
+  });
+
+  chatFormEl.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const text = chatInputEl.value.trim();
+    if (!text) return;
+    chatInputEl.value = '';
+    adapter.sendGraveyardChat(text);
+    boardSfx.tap();
   });
 
   roleBadgeBtn.addEventListener('click', () => {
     if (adapter.mode === 'mock' && adapter.toggleMockRole) {
       boardSfx.tap();
       adapter.toggleMockRole();
+      showToast('Sudut pandang preview diganti');
     }
   });
 
   sfxToggleBtn.addEventListener('click', () => {
     boardSfx.enabled = !boardSfx.enabled;
     sfxIconEl.textContent = boardSfx.enabled ? '🔊' : '🔇';
+    showToast(boardSfx.enabled ? '🔊 SFX Papan aktif' : '🔇 SFX Papan mati', 1500);
     if (boardSfx.enabled) boardSfx.tap();
   });
 
@@ -1114,14 +1486,19 @@ async function bootstrap(): Promise<void> {
     state.lastSeenTrails = [];
     state.lastTrailStep = 0;
     state.lastPlayerPath = [];
+    state.selectedReviewStep = 'all';
+    state.lastModalKey = '';
     state.explicitSeenByActor = {};
     state.suspectMarks = {};
+    state.chatMessages = [];
     adapter.resetMockMatch();
+    showToast('Preview di-reset');
   });
 
   openDossierBtn.addEventListener('click', () => {
     boardSfx.tap();
     state.unreadLogs = false;
+    if (dossierBodyEl.dataset['show'] === 'chat') state.unreadChat = false;
     dossierPanelEl.classList.add('open');
     renderHUD();
   });
@@ -1143,14 +1520,26 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  stoppedPreviewBtn.addEventListener('click', () => {
+    window.location.href = `${window.location.pathname}?mock=1`;
+  });
+
+  stoppedCloseBtn.addEventListener('click', () => {
+    stoppedModalEl.style.display = 'none';
+  });
+
   for (const tab of document.querySelectorAll<HTMLButtonElement>('[data-go]')) {
     tab.addEventListener('click', () => {
       boardSfx.tap();
       const target = tab.dataset['go'] ?? 'log';
       dossierBodyEl.dataset['show'] = target;
+      if (target === 'chat') state.unreadChat = false;
+      if (target === 'log') state.unreadLogs = false;
       document.querySelectorAll<HTMLButtonElement>('[data-go]').forEach((t) => {
         t.classList.toggle('on', t === tab);
       });
+      renderChat();
+      unreadDotEl.classList.toggle('show', state.unreadLogs || state.unreadChat);
     });
   }
 
@@ -1167,5 +1556,10 @@ async function bootstrap(): Promise<void> {
 bootstrap().catch((err) => {
   console.error('[lockstep-web] Failed to start:', err);
   const label = document.getElementById('phaseLabel');
-  if (label) label.textContent = 'GAGAL MEMUAT PAPAN';
+  if (label) label.textContent = 'GAGAL TERHUBUNG';
+  const pill = document.getElementById('connPill');
+  if (pill) {
+    pill.className = 'conn-pill error';
+    pill.textContent = 'Gagal';
+  }
 });

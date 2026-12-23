@@ -1,4 +1,8 @@
-import { getKillableGoodTargetsInRoom, hasFreshCorpseDiscoveryTrigger } from '../engine/gameState.js';
+import {
+  canViewSpectatorMap,
+  getKillableGoodTargetsInRoom,
+  hasFreshCorpseDiscoveryTrigger
+} from '../engine/gameState.js';
 import { buildAdjacency, getNodeMap } from '../engine/graph.js';
 import { getStepRecommendationsForPlayer } from '../engine/stepAdvisor.js';
 import type {
@@ -11,6 +15,7 @@ import type {
 } from '../engine/types.js';
 import type {
   WebClueLogEntry,
+  WebCycleStepSnapshot,
   WebDetectedActorSpan,
   WebDevilSelfIntel,
   WebLastSeenTrail,
@@ -20,9 +25,11 @@ import type {
   WebPublicPlayer,
   WebRoommateBadge,
   WebSessionSnapshot,
+  WebSpectatorIntel,
   WebStepFinalizedPayload,
   WebVisibilityTier,
-  WebVisibleKeyframe
+  WebVisibleKeyframe,
+  WebWitnessAlertSummary
 } from './protocol.js';
 
 const DIEGETIC_ACTOR_PALETTE = [
@@ -55,6 +62,57 @@ export function derivePlayerColor(playerId: string): string {
     hash = Math.imul(hash, 16777619);
   }
   return DIEGETIC_ACTOR_PALETTE[(hash >>> 0) % DIEGETIC_ACTOR_PALETTE.length]!;
+}
+
+/**
+ * Collapses redundant 180-degree collinear U-turn spikes and straight intermediate points,
+ * matching `src/renderer/mapRenderer.ts` so Web routes and animations stay crisp & smooth.
+ */
+export function simplifyCorridorHairpins(
+  rawPoints: ReadonlyArray<[number, number]>
+): Array<[number, number]> {
+  const deduped: Array<[number, number]> = [];
+  for (const pt of rawPoints) {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= 1.5) {
+      deduped.push([pt[0], pt[1]]);
+    }
+  }
+  if (deduped.length <= 2) return deduped;
+
+  let pts = [...deduped];
+  let changed = true;
+  let guard = 0;
+  while (changed && guard < 12) {
+    changed = false;
+    guard += 1;
+    const next: Array<[number, number]> = [pts[0]!];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = next[next.length - 1]!;
+      const b = pts[i]!;
+      const c = pts[i + 1]!;
+      const v1x = b[0] - a[0];
+      const v1y = b[1] - a[1];
+      const v2x = c[0] - b[0];
+      const v2y = c[1] - b[1];
+      const len1 = Math.hypot(v1x, v1y);
+      const len2 = Math.hypot(v2x, v2y);
+      if (len1 < 1.5 || len2 < 1.5) {
+        changed = true;
+        continue;
+      }
+      const sinTheta = Math.abs(v1x * v2y - v1y * v2x) / (len1 * len2);
+      const dot = v1x * v2x + v1y * v2y;
+      if (sinTheta < 0.08 && (dot < 0 || sinTheta < 0.03)) {
+        changed = true;
+        continue;
+      }
+      next.push(b);
+    }
+    next.push(pts[pts.length - 1]!);
+    pts = next;
+  }
+  return pts;
 }
 
 interface PolySegment {
@@ -104,12 +162,24 @@ function buildPolySegments(
     const sameFloor = fromN.floor === toN.floor;
     let points: Array<[number, number]>;
     if (fromId === toId) {
-      points = [[fromN.x, fromN.y], [fromN.x, fromN.y]];
+      points = [
+        [fromN.x, fromN.y],
+        [fromN.x, fromN.y]
+      ];
     } else if (sameFloor) {
       const wps = edgeWaypoints.get(`${fromId}->${toId}`) ?? [];
-      points = [[fromN.x, fromN.y], ...wps, [toN.x, toN.y]];
+      points = simplifyCorridorHairpins([[fromN.x, fromN.y], ...wps, [toN.x, toN.y]]);
+      if (points.length < 2) {
+        points = [
+          [fromN.x, fromN.y],
+          [toN.x, toN.y]
+        ];
+      }
     } else {
-      points = [[fromN.x, fromN.y], [toN.x, toN.y]];
+      points = [
+        [fromN.x, fromN.y],
+        [toN.x, toN.y]
+      ];
     }
 
     const lengths = [0];
@@ -289,6 +359,8 @@ export interface ProjectSnapshotOptions {
   guildId: string;
   phaseEndsAtUnix?: number;
   isManualDevTest?: boolean;
+  avatarUrls?: ReadonlyMap<string, string>;
+  cycleStepResults?: readonly StepSimulationResult[];
   draft?: {
     destinationRoomId?: string;
     killTargetId?: string;
@@ -301,7 +373,8 @@ export interface ProjectSnapshotOptions {
 
 /**
  * Pure anti-cheat projection of GameState for a single viewer.
- * NEVER exposes hidden roles, other players' rooms, or raw engine state.
+ * NEVER exposes hidden roles, other players' rooms, or raw engine state unless
+ * `canViewSpectatorMap(state, viewerId)` authorizes omniscient view.
  */
 export function projectSessionSnapshot(
   map: MapDefinition,
@@ -311,29 +384,35 @@ export function projectSessionSnapshot(
 ): WebSessionSnapshot {
   const viewer: PlayerState | undefined = state.players[viewerId];
   const blackoutSet = new Set(state.activeBlackoutNodeIds);
+  const avatarUrls = options.avatarUrls;
+  const canViewOmniscient = canViewSpectatorMap(state, viewerId);
 
   const players: WebPublicPlayer[] = state.playerOrder
     .map((id) => state.players[id])
     .filter((p): p is PlayerState => p !== undefined)
-    .map((p) => ({
-      id: p.id,
-      displayName: p.displayName,
-      initials: deriveInitials(p.displayName),
-      color: derivePlayerColor(p.id),
-      alive: p.alive,
-      spectator: p.spectator,
-      ...(p.isBotAi ? { isBotAi: true } : {}),
-      ...(state.phase === 'BRIEFING_MEETING'
-        ? { readyToRoam: state.readyToRoamIds.includes(p.id) }
-        : {}),
-      ...(state.phase === 'ROAMING_STEP'
-        ? { hasSubmittedStep: state.stepIntents[p.id] !== undefined }
-        : {}),
-      ...(state.phase === 'DISCUSSION_VOTE'
-        ? { hasVoted: state.votes[p.id] !== undefined }
-        : {}),
-      deathCycle: p.deathCycle
-    }));
+    .map((p) => {
+      const avatarUrl = avatarUrls?.get(p.id);
+      return {
+        id: p.id,
+        displayName: p.displayName,
+        initials: deriveInitials(p.displayName),
+        color: derivePlayerColor(p.id),
+        ...(avatarUrl ? { avatarUrl } : {}),
+        alive: p.alive,
+        spectator: p.spectator,
+        ...(p.isBotAi ? { isBotAi: true } : {}),
+        ...(state.phase === 'BRIEFING_MEETING'
+          ? { readyToRoam: state.readyToRoamIds.includes(p.id) }
+          : {}),
+        ...(state.phase === 'ROAMING_STEP'
+          ? { hasSubmittedStep: state.stepIntents[p.id] !== undefined }
+          : {}),
+        ...(state.phase === 'DISCUSSION_VOTE'
+          ? { hasVoted: state.votes[p.id] !== undefined }
+          : {}),
+        deathCycle: p.deathCycle
+      };
+    });
 
   const viewerRoomId = viewer?.currentRoom ?? map.hubNodeId;
   const suppressInitialHubRoommates =
@@ -342,7 +421,11 @@ export function projectSessionSnapshot(
     state.phase === 'BRIEFING_MEETING';
 
   const visibleRoommates: WebRoommateBadge[] =
-    viewer && viewer.alive && !viewer.spectator && !blackoutSet.has(viewerRoomId) && !suppressInitialHubRoommates
+    viewer &&
+    viewer.alive &&
+    !viewer.spectator &&
+    !blackoutSet.has(viewerRoomId) &&
+    !suppressInitialHubRoommates
       ? state.playerOrder
           .map((id) => state.players[id])
           .filter(
@@ -353,12 +436,16 @@ export function projectSessionSnapshot(
               !p.spectator &&
               p.currentRoom === viewerRoomId
           )
-          .map((p) => ({
-            id: p.id,
-            displayName: p.displayName,
-            initials: deriveInitials(p.displayName),
-            color: derivePlayerColor(p.id)
-          }))
+          .map((p) => {
+            const avatarUrl = avatarUrls?.get(p.id);
+            return {
+              id: p.id,
+              displayName: p.displayName,
+              initials: deriveInitials(p.displayName),
+              color: derivePlayerColor(p.id),
+              ...(avatarUrl ? { avatarUrl } : {})
+            };
+          })
       : [];
 
   let devilIntel: WebDevilSelfIntel | undefined;
@@ -377,11 +464,15 @@ export function projectSessionSnapshot(
         (p): p is PlayerState =>
           p !== undefined && p.id !== viewerId && p.faction === 'EVIL' && !p.spectator && p.alive
       )
-      .map((p) => ({
-        id: p.id,
-        displayName: p.displayName,
-        currentRoomId: p.currentRoom
-      }));
+      .map((p) => {
+        const avatarUrl = avatarUrls?.get(p.id);
+        return {
+          id: p.id,
+          displayName: p.displayName,
+          currentRoomId: p.currentRoom,
+          ...(avatarUrl ? { avatarUrl } : {})
+        };
+      });
     const killableTargets =
       viewer.alive && (state.phase === 'ROAMING_STEP' || isPreReturnPause)
         ? getKillableGoodTargetsInRoom(state, map, viewerId, isPreReturnPause).map((t) => ({
@@ -389,14 +480,85 @@ export function projectSessionSnapshot(
             displayName: t.displayName
           }))
         : [];
+    const lastDevilIntel = state.lastStepResult?.devilIntelByPlayer[viewerId];
+    const safeAlibiRoomIds = lastDevilIntel
+      ? [...lastDevilIntel.safeAlibiZones.emptyNodeIds]
+      : [];
+    const dedupWitness = new Map<string, WebWitnessAlertSummary>();
+    for (const w of lastDevilIntel?.witnessAlerts ?? []) {
+      const rank = (t: WebWitnessAlertSummary['clueTier']) =>
+        t === 'explicit' ? 3 : t === 'implicit_count' ? 2 : 1;
+      const prev = dedupWitness.get(w.witnessPlayerId);
+      if (!prev || rank(w.clueTier) > rank(prev.clueTier)) {
+        dedupWitness.set(w.witnessPlayerId, {
+          witnessDisplayName: w.witnessDisplayName,
+          clueTier: w.clueTier,
+          ...(w.nodeId ? { nodeId: w.nodeId } : {})
+        });
+      }
+    }
 
     devilIntel = {
       cycleKillUsed: state.cycleKillUsed,
       stalkBlockedNextStep: state.devilStalkBlockedNextStep,
       highRiskTaskRoomIds,
       previousStepSoloRooms: [...state.previousStepSoloRooms],
+      safeAlibiRoomIds,
+      witnessAlerts: [...dedupWitness.values()],
       teammates,
       killableTargets
+    };
+  }
+
+  let spectatorIntel: WebSpectatorIntel | undefined;
+  if (canViewOmniscient) {
+    const actors = state.playerOrder
+      .map((id) => state.players[id])
+      .filter((p): p is PlayerState => p !== undefined && !p.spectator)
+      .map((p) => {
+        const avatarUrl = avatarUrls?.get(p.id);
+        return {
+          id: p.id,
+          displayName: p.displayName,
+          initials: deriveInitials(p.displayName),
+          color: derivePlayerColor(p.id),
+          ...(avatarUrl ? { avatarUrl } : {}),
+          role: p.role,
+          faction: p.faction,
+          alive: p.alive,
+          currentRoomId: p.currentRoom
+        };
+      });
+    const devilRoutes: WebSpectatorIntel['devilRoutes'] = [];
+    if (state.lastStepResult) {
+      for (const pathObj of Object.values(state.lastStepResult.pathsByPlayer)) {
+        const p = state.players[pathObj.playerId];
+        if (p && p.faction === 'EVIL') {
+          devilRoutes.push({
+            playerId: p.id,
+            displayName: p.displayName,
+            path: [...pathObj.positions]
+          });
+        }
+      }
+    }
+    const allCorpses = state.corpses.map((c) => ({
+      corpseId: c.id,
+      victimName: c.victimName,
+      roomId: c.roomId,
+      floor: c.floor,
+      discovered: c.discovered
+    }));
+    const highRiskTaskRoomIds = Object.values(state.cycleTasks)
+      .filter((t) => !t.completed && t.risk === 'high' && state.players[t.playerId]?.alive)
+      .map((t) => t.roomId)
+      .sort();
+
+    spectatorIntel = {
+      actors,
+      devilRoutes,
+      allCorpses,
+      highRiskTaskRoomIds
     };
   }
 
@@ -415,11 +577,13 @@ export function projectSessionSnapshot(
       ? getStepRecommendationsForPlayer(state, map, viewerId, { isPreReturnPause })
       : undefined;
 
+  const selfAvatarUrl = avatarUrls?.get(viewer?.id ?? viewerId);
   const self: WebPrivateSelf = {
     id: viewer?.id ?? viewerId,
     displayName: viewer?.displayName ?? viewerId,
     initials: deriveInitials(viewer?.displayName ?? viewerId),
     color: derivePlayerColor(viewerId),
+    ...(selfAvatarUrl ? { avatarUrl: selfAvatarUrl } : {}),
     alive: viewer?.alive ?? false,
     spectator: viewer?.spectator ?? true,
     role: viewer?.role ?? null,
@@ -457,6 +621,38 @@ export function projectSessionSnapshot(
       tkpRevisitActive: c.tkpRevisitActive
     }));
 
+  const isMeetingPhase =
+    state.phase === 'DAY_REPORT' ||
+    state.phase === 'DISCUSSION_VOTE' ||
+    state.phase === 'VOTE_RESULT';
+  let cycleStepSnapshots: WebCycleStepSnapshot[] | undefined;
+  if (isMeetingPhase && options.cycleStepResults && options.cycleStepResults.length > 0) {
+    cycleStepSnapshots = options.cycleStepResults
+      .filter((sr) => {
+        if (!sr.isForcedReturn) return true;
+        return sr.kills.length > 0 || sr.corpseDiscoveries.length > 0;
+      })
+      .map((sr) => {
+        const bundle = projectStepForPlayer(map, state, sr, viewerId, {
+          guildId: options.guildId,
+          avatarUrls: options.avatarUrls
+        });
+        return {
+          step: sr.step,
+          isForcedReturn: sr.isForcedReturn,
+          viewerPath: bundle.finalized.viewerPath,
+          viewerEndRoomId: bundle.finalized.viewerEndRoomId,
+          lastSeenTrails: bundle.finalized.lastSeenTrails,
+          clueLogs: bundle.finalized.clueLogs,
+          ...(bundle.finalized.gimmickSummary
+            ? { gimmickSummary: bundle.finalized.gimmickSummary }
+            : {}),
+          ...(bundle.finalized.taskSummary ? { taskSummary: bundle.finalized.taskSummary } : {}),
+          ...(bundle.finalized.tkpSummary ? { tkpSummary: bundle.finalized.tkpSummary } : {})
+        };
+      });
+  }
+
   const report = state.lastCycleReport;
 
   return {
@@ -471,6 +667,9 @@ export function projectSessionSnapshot(
     discoveredCorpses,
     players,
     self,
+    canViewOmniscient,
+    ...(spectatorIntel ? { spectatorIntel } : {}),
+    ...(cycleStepSnapshots && cycleStepSnapshots.length > 0 ? { cycleStepSnapshots } : {}),
     ...(state.phase === 'VOTE_RESULT' && state.lastVoteResolution
       ? { lastVoteResolution: state.lastVoteResolution }
       : {}),
@@ -518,8 +717,9 @@ export interface ProjectedStepBundle {
 
 /**
  * Pure anti-cheat step playback & last-seen trail projector.
- * Computes continuous waypoint-following samples and strictly strips any ticks where
- * an actor is hidden from the viewer, and strips identity fields from door/wall sightings.
+ * Computes continuous simplified waypoint-following samples and strictly strips any ticks where
+ * an actor is hidden from the viewer, and strips identity/avatar fields from door/wall sightings.
+ * Authorized omniscient spectators receive full explicit visibility across all actors.
  */
 export function projectStepForPlayer(
   map: MapDefinition,
@@ -531,6 +731,8 @@ export function projectStepForPlayer(
   const nodeMap = getNodeMap(map);
   const adjacency = buildAdjacency(map);
   const edgeWaypoints = buildEdgeWaypointLookup(map);
+  const avatarUrls = options.avatarUrls;
+  const isOmniscient = canViewSpectatorMap(stateAfterStep, viewerId);
 
   const viewerPathObj = stepResult.pathsByPlayer[viewerId];
   const viewerRoomFallback = stateAfterStep.players[viewerId]?.currentRoom ?? map.hubNodeId;
@@ -548,14 +750,8 @@ export function projectStepForPlayer(
     stateAfterStep.activeBlackoutNodeIds;
   const blackoutSet = new Set(blackoutNodeIds);
 
-  const maxTicks = Math.max(
-    stepResult.maxTick,
-    viewerSegments.length,
-    1
-  );
+  const maxTicks = Math.max(stepResult.maxTick, viewerSegments.length, 1);
 
-  // Build engine-authorized subject whitelist for extra defense-in-depth:
-  // explicit actors seen in engine sightings + room-level implicit clues.
   const viewerGoodIntel = stepResult.goodIntelByPlayer[viewerId];
   const viewerDevilIntel = stepResult.devilIntelByPlayer[viewerId];
   const viewerSightings = viewerGoodIntel?.sightings ?? viewerDevilIntel?.sightings ?? [];
@@ -565,18 +761,22 @@ export function projectStepForPlayer(
       .map((s) => s.otherPlayerId!)
   );
 
-  const sampleStep = 0.2; // 5 samples per tick -> crisp smooth interpolation & compact payload
+  const sampleStep = 0.2;
   const totalSamples = Math.max(1, Math.round(maxTicks / sampleStep));
   const detectedActors: WebDetectedActorSpan[] = [];
   const lastSeenTrails: WebLastSeenTrail[] = [];
   let anonSpanCounter = 0;
 
-  const otherPaths = Object.values(stepResult.pathsByPlayer).filter((p) => p.playerId !== viewerId);
+  const otherPaths = Object.values(stepResult.pathsByPlayer).filter(
+    (p) => p.playerId !== viewerId || isOmniscient
+  );
 
   for (const actorPath of otherPaths) {
+    if (actorPath.playerId === viewerId && !isOmniscient) continue;
     const actorPlayer = stateAfterStep.players[actorPath.playerId];
     if (!actorPlayer) continue;
     const actorSegments = buildPolySegments(actorPath.positions, nodeMap, edgeWaypoints);
+    const actorAvatarUrl = avatarUrls?.get(actorPlayer.id);
 
     let currentSpanKeyframes: WebVisibleKeyframe[] = [];
     let currentSpanMaxTier: WebVisibilityTier | null = null;
@@ -600,7 +800,8 @@ export function projectStepForPlayer(
               actorId: actorPlayer.id,
               displayName: actorPlayer.displayName,
               initials: deriveInitials(actorPlayer.displayName),
-              color: derivePlayerColor(actorPlayer.id)
+              color: derivePlayerColor(actorPlayer.id),
+              ...(actorAvatarUrl ? { avatarUrl: actorAvatarUrl } : {})
             }
           : {}),
         keyframes: currentSpanKeyframes
@@ -615,25 +816,34 @@ export function projectStepForPlayer(
       const vSample = samplePathAt(viewerPositions, viewerSegments, nodeMap, u);
       const aSample = samplePathAt(actorPath.positions, actorSegments, nodeMap, u);
 
-      const suppressHubStart = !stepResult.isForcedReturn && stepResult.step === 1 && u < 0.25;
-      let vis = computeLegalVisibilityAtSample(
-        vSample,
-        aSample,
-        nodeMap,
-        adjacency,
-        blackoutSet,
-        map.hubNodeId,
-        suppressHubStart
-      );
+      let vis: WebVisibilityTier | 'hidden';
+      if (isOmniscient) {
+        vis = 'explicit';
+      } else {
+        const suppressHubStart = !stepResult.isForcedReturn && stepResult.step === 1 && u < 0.25;
+        vis = computeLegalVisibilityAtSample(
+          vSample,
+          aSample,
+          nodeMap,
+          adjacency,
+          blackoutSet,
+          map.hubNodeId,
+          suppressHubStart
+        );
 
-      // Defense-in-depth: never upgrade to explicit unless engine also recorded an explicit sighting
-      // OR they share the exact same non-blackout node at the final tick.
-      if (
-        vis === 'explicit' &&
-        !engineExplicitIds.has(actorPlayer.id) &&
-        !(u >= maxTicks - 0.001 && aSample.nodeId === viewerEndRoomId && !blackoutSet.has(viewerEndRoomId))
-      ) {
-        vis = 'door';
+        // Defense-in-depth: never upgrade to explicit unless engine also recorded an explicit sighting
+        // OR they share the exact same non-blackout node at the final tick.
+        if (
+          vis === 'explicit' &&
+          !engineExplicitIds.has(actorPlayer.id) &&
+          !(
+            u >= maxTicks - 0.001 &&
+            aSample.nodeId === viewerEndRoomId &&
+            !blackoutSet.has(viewerEndRoomId)
+          )
+        ) {
+          vis = 'door';
+        }
       }
 
       if (vis === 'hidden') {
@@ -674,10 +884,10 @@ export function projectStepForPlayer(
 
     flushSpan();
 
-    // Emit last-seen trail marker ONLY if actor was legally detected AND did NOT end in the
-    // exact same non-blackout room as the viewer.
     const endedTogetherVisible =
-      actorPath.endRoomId === viewerEndRoomId && !blackoutSet.has(viewerEndRoomId);
+      !isOmniscient &&
+      actorPath.endRoomId === viewerEndRoomId &&
+      !blackoutSet.has(viewerEndRoomId);
     if (bestTrailSample && !endedTogetherVisible) {
       const isExplicit = bestTrailSample.tier === 'explicit';
       const nextRoomLabel = bestTrailSample.sample.nextNodeId
@@ -699,29 +909,53 @@ export function projectStepForPlayer(
               actorId: actorPlayer.id,
               displayName: actorPlayer.displayName,
               initials: deriveInitials(actorPlayer.displayName),
-              color: derivePlayerColor(actorPlayer.id)
+              color: derivePlayerColor(actorPlayer.id),
+              ...(actorAvatarUrl ? { avatarUrl: actorAvatarUrl } : {})
             }
           : {})
       });
     }
   }
 
-  // Synthesize sanitized per-step clue logs from engine's viewer intel
+  // Synthesize sanitized per-step clue logs
   const clueLogs: WebClueLogEntry[] = [];
   const endNode = nodeMap.get(viewerEndRoomId);
-  clueLogs.push({
-    id: `route_${stepResult.cycle}_${stepResult.step}`,
-    kind: 'implicit-door',
-    tag: stepResult.isForcedReturn
-      ? `SIKLUS ${stepResult.cycle} • KEMBALI`
-      : `LANGKAH ${stepResult.step} • RUTE`,
-    text:
-      viewerPositions.length <= 1
-        ? `Bertahan diam di ${endNode?.shortLabel ?? viewerEndRoomId} (${endNode?.floor ?? '1F'}).`
-        : `Berjalan menuju ${endNode?.shortLabel ?? viewerEndRoomId} (${endNode?.floor ?? '1F'}) melewati ${viewerPositions.length - 1} ruas.`,
-    cycle: stepResult.cycle,
-    step: stepResult.step
-  });
+
+  if (isOmniscient) {
+    clueLogs.push({
+      id: `spec_step_${stepResult.cycle}_${stepResult.step}`,
+      kind: 'explicit',
+      tag: `PENGAMAT • L${stepResult.step}`,
+      text: `Menampilkan seluruh pergerakan (${otherPaths.length} pemain).`,
+      cycle: stepResult.cycle,
+      step: stepResult.step
+    });
+    for (const k of stepResult.kills) {
+      const rName = nodeMap.get(k.roomId)?.shortLabel ?? k.roomId;
+      clueLogs.push({
+        id: `spec_kill_${k.corpseId}`,
+        kind: 'alert',
+        tag: 'ELIMINASI',
+        text: `${k.victimName} dibunuh di ${rName} (${k.mode}).`,
+        cycle: stepResult.cycle,
+        step: stepResult.step
+      });
+    }
+  } else {
+    clueLogs.push({
+      id: `route_${stepResult.cycle}_${stepResult.step}`,
+      kind: 'implicit-door',
+      tag: stepResult.isForcedReturn
+        ? `SIKLUS ${stepResult.cycle} • KEMBALI`
+        : `LANGKAH ${stepResult.step} • RUTE`,
+      text:
+        viewerPositions.length <= 1
+          ? `Bertahan diam di ${endNode?.shortLabel ?? viewerEndRoomId} (${endNode?.floor ?? '1F'}).`
+          : `Berjalan menuju ${endNode?.shortLabel ?? viewerEndRoomId} (${endNode?.floor ?? '1F'}) melewati ${viewerPositions.length - 1} ruas.`,
+      cycle: stepResult.cycle,
+      step: stepResult.step
+    });
+  }
 
   for (const s of viewerSightings) {
     const locId = s.nodeId ?? s.edge?.[0] ?? viewerEndRoomId;
@@ -831,7 +1065,10 @@ export function projectStepForPlayer(
     });
   }
 
-  const snapshot = projectSessionSnapshot(map, stateAfterStep, viewerId, options);
+  const snapshot = projectSessionSnapshot(map, stateAfterStep, viewerId, {
+    ...options,
+    cycleStepResults: undefined
+  });
 
   return {
     timeline: {
@@ -854,7 +1091,9 @@ export function projectStepForPlayer(
       lastSeenTrails,
       clueLogs,
       ...(gimmickOutcome ? { gimmickSummary: gimmickOutcome.summary } : {}),
-      ...(taskCompletion ? { taskSummary: `${taskCompletion.taskTitle}: ${taskCompletion.rewardClue}` } : {}),
+      ...(taskCompletion
+        ? { taskSummary: `${taskCompletion.taskTitle}: ${taskCompletion.rewardClue}` }
+        : {}),
       ...(tkpRevisit ? { tkpSummary: tkpRevisit.summary } : {}),
       snapshot
     }

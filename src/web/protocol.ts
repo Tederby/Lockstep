@@ -13,6 +13,7 @@ export interface WebPublicPlayer {
   displayName: string;
   initials: string;
   color: string;
+  avatarUrl?: string;
   alive: boolean;
   spectator: boolean;
   isBotAi?: boolean;
@@ -27,6 +28,13 @@ export interface WebRoommateBadge {
   displayName: string;
   initials: string;
   color: string;
+  avatarUrl?: string;
+}
+
+export interface WebWitnessAlertSummary {
+  witnessDisplayName: string;
+  clueTier: 'explicit' | 'implicit_count' | 'implicit_presence';
+  nodeId?: string;
 }
 
 export interface WebDevilSelfIntel {
@@ -34,15 +42,43 @@ export interface WebDevilSelfIntel {
   stalkBlockedNextStep: boolean;
   highRiskTaskRoomIds: string[];
   previousStepSoloRooms: string[];
+  safeAlibiRoomIds: string[];
+  witnessAlerts: WebWitnessAlertSummary[];
   teammates: Array<{
     id: string;
     displayName: string;
     currentRoomId: string;
+    avatarUrl?: string;
   }>;
   killableTargets: Array<{
     id: string;
     displayName: string;
   }>;
+}
+
+export interface WebSpectatorActor {
+  id: string;
+  displayName: string;
+  initials: string;
+  color: string;
+  avatarUrl?: string;
+  role: RoleId | null;
+  faction: Faction | null;
+  alive: boolean;
+  currentRoomId: string;
+}
+
+export interface WebSpectatorIntel {
+  actors: WebSpectatorActor[];
+  devilRoutes: Array<{ playerId: string; displayName: string; path: string[] }>;
+  allCorpses: Array<{
+    corpseId: string;
+    victimName: string;
+    roomId: string;
+    floor: FloorId;
+    discovered: boolean;
+  }>;
+  highRiskTaskRoomIds: string[];
 }
 
 export interface WebStepRecommendation {
@@ -58,6 +94,7 @@ export interface WebPrivateSelf {
   displayName: string;
   initials: string;
   color: string;
+  avatarUrl?: string;
   alive: boolean;
   spectator: boolean;
   role: RoleId | null;
@@ -101,6 +138,48 @@ export interface WebClueLogEntry {
   step: number;
 }
 
+export interface WebLastSeenTrail {
+  trailId: string;
+  type: WebVisibilityTier;
+  floor: FloorId;
+  nodeId: string;
+  x: number;
+  y: number;
+  dirX: number;
+  dirY: number;
+  moving: boolean;
+  nextRoomLabel?: string;
+  /** Strictly present ONLY when type === 'explicit'. */
+  actorId?: string;
+  displayName?: string;
+  initials?: string;
+  color?: string;
+  avatarUrl?: string;
+}
+
+export interface WebCycleStepSnapshot {
+  step: number;
+  isForcedReturn: boolean;
+  viewerPath: string[];
+  viewerEndRoomId: string;
+  lastSeenTrails: WebLastSeenTrail[];
+  clueLogs: WebClueLogEntry[];
+  gimmickSummary?: string;
+  taskSummary?: string;
+  tkpSummary?: string;
+}
+
+export interface WebChatMessage {
+  id: string;
+  channel: 'graveyard';
+  senderId: string;
+  senderName: string;
+  senderAvatarUrl?: string;
+  source: 'pwa' | 'discord';
+  text: string;
+  timestampMs: number;
+}
+
 export interface WebSessionSnapshot {
   guildId: string;
   phase: GamePhase;
@@ -113,6 +192,11 @@ export interface WebSessionSnapshot {
   discoveredCorpses: WebPublicCorpseMarker[];
   players: WebPublicPlayer[];
   self: WebPrivateSelf;
+  canViewOmniscient: boolean;
+  /** Strictly omitted unless canViewOmniscient === true. */
+  spectatorIntel?: WebSpectatorIntel;
+  /** Per-step snapshots for the current cycle during DAY_REPORT / DISCUSSION_VOTE / VOTE_RESULT. */
+  cycleStepSnapshots?: WebCycleStepSnapshot[];
   lastVoteResolution?: VoteResolution | null;
   dayReportSummary?: {
     corpseDiscoveries: Array<{
@@ -174,25 +258,8 @@ export interface WebDetectedActorSpan {
   displayName?: string;
   initials?: string;
   color?: string;
+  avatarUrl?: string;
   keyframes: WebVisibleKeyframe[];
-}
-
-export interface WebLastSeenTrail {
-  trailId: string;
-  type: WebVisibilityTier;
-  floor: FloorId;
-  nodeId: string;
-  x: number;
-  y: number;
-  dirX: number;
-  dirY: number;
-  moving: boolean;
-  nextRoomLabel?: string;
-  /** Strictly present ONLY when type === 'explicit'. */
-  actorId?: string;
-  displayName?: string;
-  initials?: string;
-  color?: string;
 }
 
 export interface WebPlaybackTimeline {
@@ -226,6 +293,13 @@ export type ServerToClientMessage =
   | { type: 'PHASE_CHANGED'; payload: WebPhaseChangedPayload }
   | { type: 'STEP_PLAYBACK_TIMELINE'; payload: WebPlaybackTimeline }
   | { type: 'STEP_FINALIZED'; payload: WebStepFinalizedPayload }
+  | { type: 'CHAT_HISTORY'; payload: WebChatMessage[] }
+  | { type: 'CHAT_MESSAGE'; payload: WebChatMessage }
+  | {
+      type: 'SESSION_STOPPED';
+      reason: 'reset' | 'stopped' | 'web_disabled';
+      message: string;
+    }
   | { type: 'PONG'; serverTimeMs: number }
   | { type: 'ERROR'; code: string; message: string };
 
@@ -245,6 +319,11 @@ export type ClientToServerMessage =
     }
   | {
       type: 'TOGGLE_BRIEFING_READY';
+    }
+  | {
+      type: 'SEND_CHAT';
+      channel: 'graveyard';
+      text: string;
     }
   | {
       type: 'PING';

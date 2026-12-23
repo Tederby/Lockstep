@@ -84,6 +84,57 @@ export function findClientShortestPath(
   return [startId];
 }
 
+/**
+ * Collapses redundant 180-degree collinear U-turn spikes and straight intermediate points,
+ * matching `src/renderer/mapRenderer.ts` and `src/web/timelineProjector.ts`.
+ */
+export function simplifyCorridorHairpins(
+  rawPoints: ReadonlyArray<[number, number]>
+): Array<[number, number]> {
+  const deduped: Array<[number, number]> = [];
+  for (const pt of rawPoints) {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= 1.5) {
+      deduped.push([pt[0], pt[1]]);
+    }
+  }
+  if (deduped.length <= 2) return deduped;
+
+  let pts = [...deduped];
+  let changed = true;
+  let guard = 0;
+  while (changed && guard < 12) {
+    changed = false;
+    guard += 1;
+    const next: Array<[number, number]> = [pts[0]!];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = next[next.length - 1]!;
+      const b = pts[i]!;
+      const c = pts[i + 1]!;
+      const v1x = b[0] - a[0];
+      const v1y = b[1] - a[1];
+      const v2x = c[0] - b[0];
+      const v2y = c[1] - b[1];
+      const len1 = Math.hypot(v1x, v1y);
+      const len2 = Math.hypot(v2x, v2y);
+      if (len1 < 1.5 || len2 < 1.5) {
+        changed = true;
+        continue;
+      }
+      const sinTheta = Math.abs(v1x * v2y - v1y * v2x) / (len1 * len2);
+      const dot = v1x * v2x + v1y * v2y;
+      if (sinTheta < 0.08 && (dot < 0 || sinTheta < 0.03)) {
+        changed = true;
+        continue;
+      }
+      next.push(b);
+    }
+    next.push(pts[pts.length - 1]!);
+    pts = next;
+  }
+  return pts;
+}
+
 export function buildActorPolylineTimeline(
   index: ClientMapIndex,
   path: readonly string[]
@@ -101,7 +152,13 @@ export function buildActorPolylineTimeline(
       points = [[fromN.x, fromN.y], [fromN.x, fromN.y]];
     } else if (sameFloor) {
       const wps = index.edgeWaypoints.get(`${fromId}->${toId}`) ?? [];
-      points = [[fromN.x, fromN.y], ...wps, [toN.x, toN.y]];
+      points = simplifyCorridorHairpins([[fromN.x, fromN.y], ...wps, [toN.x, toN.y]]);
+      if (points.length < 2) {
+        points = [
+          [fromN.x, fromN.y],
+          [toN.x, toN.y]
+        ];
+      }
     } else {
       points = [[fromN.x, fromN.y], [toN.x, toN.y]];
     }
