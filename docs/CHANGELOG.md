@@ -1,5 +1,16 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Zero-Leak Multi-Option Tactical Step Advisor
+- **Pure Engine Advisor (`src/engine/types.ts`, `src/config/defaults.ts`, `src/engine/stepAdvisor.ts`, `src/engine/index.ts`):**
+  - Added `stepAdvisorEnabled` (default `true`) to `GameConfig`.
+  - Created pure `getStepRecommendationsForPlayer()` in `src/engine/stepAdvisor.ts` generating up to 3 distinct, reasoned tactical options per player (**Objektif / Intel / Aman** for Tahanan; **Eksekusi-Buru / Sabotase / Alibi** for Devil) strictly from public state + requesting player's legal intel (zero reads of `stepIntents`, other players' hidden tasks, or hidden positions), using deterministic per-player FNV-1a tie-breaking for natural anti-clumping.
+- **Discord Personal Map Integration & Lobby Toggle (`src/discord/personalMapPayload.ts`, `src/discord/dashboardManager.ts`, `src/discord/interactions.ts`):**
+  - Rendered compact `💡 Saran Langkah` block inside Step-0 initial maps and roaming personal maps (plus Devil Pre-Return advice when applicable) whenever `stepAdvisorEnabled` is enabled.
+  - Added Host-gated **`💡 Saran: ON/OFF`** (`CUSTOM_IDS.TOGGLE_STEP_ADVISOR`) toggle on Lobby Row 2 (5/5 buttons) and displayed active status in the Lobby `Pengaturan Sesi` summary.
+- **Verification & Tests (`tests/engine/stepAdvisor.test.ts`, `tests/discord/interactions.test.ts`):**
+  - Added zero-info-leak invariance proof, multi-player natural diversity tests, Good/Devil tactical accuracy tests (including Pre-Return pause), and Host-gated toggle + `personalMapPayload` integration tests.
+  - `npm run typecheck`, `npm run build`, `npm test` (**12 suites, 51/51 passing**), and `npm run test:render` all passing.
+
 ## 2026-12-23 — Interactive Ephemeral Tutorial (Tahanan & Devil)
 - **Tutorial Manager & Sequential RAM Fixtures (`src/discord/tutorialManager.ts`):**
   - Added `TutorialManager` with in-memory per-user session state (`${guildId}:${userId}`), TTL pruning, and fresh per-session `nonce` generation so reopening or dismissing always resets to Step 0 and rejects clicks from older messages.

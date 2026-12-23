@@ -12,6 +12,10 @@ import {
   getKillableGoodTargetsInRoom
 } from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
+import {
+  getStepRecommendationsForPlayer,
+  type StepRecommendation
+} from '../engine/stepAdvisor.js';
 import type { AbortedKill, MapDefinition } from '../engine/types.js';
 import { CUSTOM_IDS } from './dashboardManager.js';
 import type { GuildSession } from './gameController.js';
@@ -21,6 +25,18 @@ export interface PersonalMapPayload {
   embeds?: EmbedBuilder[];
   files: AttachmentBuilder[];
   components?: Array<ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>>;
+}
+
+function appendAdvisorLines(
+  lines: string[],
+  recs: readonly StepRecommendation[],
+  heading = '💡 Saran Langkah:'
+): void {
+  if (recs.length === 0) return;
+  lines.push('', `**${heading}**`);
+  for (const r of recs) {
+    lines.push(`• **${r.badge}** → **${r.actionHint}** — *${r.reason}*`);
+  }
 }
 
 export function formatAbortedKillReason(reason: AbortedKill['reason']): string {
@@ -83,6 +99,10 @@ export function buildPersonalMapPayload(
           : '📡 **Radar Tugas Tinggi:** Belum ada tugas risiko tinggi terdeteksi.',
         '💡 Pilih ruangan di dropdown untuk bergerak, atau tekan **🩸 Aksi Devil** untuk **Buntuti** target (1 langkah) / **Bunuh** saat berada di ruangan yang sama dengan Tahanan.'
       );
+      if (session.state.config.stepAdvisorEnabled) {
+        const recs = getStepRecommendationsForPlayer(session.state, map, player.id);
+        appendAdvisorLines(lines, recs, '💡 Saran Langkah 1:');
+      }
       const embed = new EmbedBuilder()
         .setColor(0x8b1e24)
         .setTitle(`📡 Radar Awal Devil — Siklus ${session.state.cycle}`)
@@ -100,6 +120,10 @@ export function buildPersonalMapPayload(
       );
     } else {
       lines.push('🔧 **Tugas Siklus Ini:** Tidak ada tugas khusus — manfaatkan gimmick ruangan atau berpatroli!');
+    }
+    if (session.state.config.stepAdvisorEnabled) {
+      const recs = getStepRecommendationsForPlayer(session.state, map, player.id);
+      appendAdvisorLines(lines, recs, '💡 Saran Langkah 1:');
     }
     const embed = new EmbedBuilder()
       .setColor(0x3f6a58)
@@ -358,6 +382,27 @@ export function buildPersonalMapPayload(
         );
       }
     }
+  }
+
+  const isPreReturnPause =
+    session.state.phase === 'ROAMING_PAUSE' &&
+    session.state.step >= session.state.config.roamingStepsPerCycle &&
+    (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+  const canAdviseNextMove =
+    session.state.config.stepAdvisorEnabled &&
+    (session.state.phase === 'ROAMING_STEP' ||
+      (session.state.phase === 'ROAMING_PAUSE' &&
+        (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0));
+
+  if (canAdviseNextMove) {
+    const recs = getStepRecommendationsForPlayer(session.state, map, player.id, {
+      isPreReturnPause
+    });
+    appendAdvisorLines(
+      lines,
+      recs,
+      isPreReturnPause ? '💡 Saran Pre-Return:' : '💡 Saran Langkah Berikutnya:'
+    );
   }
 
   const embed = new EmbedBuilder()

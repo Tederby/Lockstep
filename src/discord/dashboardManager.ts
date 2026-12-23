@@ -42,6 +42,7 @@ export const CUSTOM_IDS = {
   GIMMICK_GUIDE: 'ls:gimmick_guide',
   TUTORIAL_START: 'ls:tut_start',
   TOGGLE_VOICE_SFX: 'ls:toggle_sfx',
+  TOGGLE_STEP_ADVISOR: 'ls:toggle_advisor',
   RESET_LOBBY: 'ls:reset_lobby',
   // Briefing & Persistent
   BRIEFING_READY: 'ls:briefing_ready',
@@ -202,6 +203,7 @@ export class DashboardManager {
               `• Rasio Tugas: **${Math.round(state.config.selectiveTaskRatio * 100)}%** (${state.config.highRiskTaskCount} Risiko Tinggi)`,
               `• Peta Pengamat: **${spectatorModeLabel}**`,
               `• SFX Voice Channel: **${state.config.voiceSfxEnabled ? 'Aktif' : 'Mati'}**`,
+              `• Saran Langkah Taktis: **${state.config.stepAdvisorEnabled ? 'Aktif' : 'Mati'}**`,
               `• Tema: **${theme.title}**`
             ].join('\n')
           }
@@ -241,6 +243,10 @@ export class DashboardManager {
           .setCustomId(CUSTOM_IDS.TOGGLE_VOICE_SFX)
           .setLabel(state.config.voiceSfxEnabled ? '🔊 SFX VC: ON' : '🔇 SFX VC: OFF')
           .setStyle(state.config.voiceSfxEnabled ? ButtonStyle.Success : ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.TOGGLE_STEP_ADVISOR)
+          .setLabel(state.config.stepAdvisorEnabled ? '💡 Saran: ON' : '💡 Saran: OFF')
+          .setStyle(state.config.stepAdvisorEnabled ? ButtonStyle.Success : ButtonStyle.Secondary),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
           .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)

@@ -29,7 +29,7 @@ lockstep/
   - Static topology (`map.json`, hub `f1_courtroom`, 32 nodes / 24 selectable rooms), Room Gimmick registry (`gimmicks.ts`), map & gimmick validator (`mapLoader.ts`), Indonesian theme catalogs (`themes.ts`), and v2 default match settings (`defaults.ts`).
 - **`src/engine/` (100% Pure & Deterministic)**
   - Zero imports from `discord.js`, `@napi-rs/canvas`, `fs`, or environment variables. All randomness flows through Mulberry32 `SeededRng` (`src/engine/rng.ts`).
-  - Modules: `types.ts`, `rng.ts`, `graph.ts`, `tasks.ts`, `gimmickResolver.ts`, `intel.ts`, `simulation.ts`, `gameState.ts`, `botAi.ts`, `balanceSim.ts`.
+  - Modules: `types.ts`, `rng.ts`, `graph.ts`, `tasks.ts`, `gimmickResolver.ts`, `intel.ts`, `simulation.ts`, `gameState.ts`, `botAi.ts`, `stepAdvisor.ts`, `balanceSim.ts`.
 - **`src/renderer/` (`@napi-rs/canvas` — Diegetic Gothic Investigation Style)**
   - `avatarCache.ts`: Pre-fetches Discord player avatars (`64×64`) once at `startMatch()` into RAM (skipping virtual `isBotAi` players) with vintage ink monogram fallback.
   - `baseMap.ts`: Composites `assets/maps/{1f,2f,b1f}.png` into a `1280×1024` aged-parchment folio (`1F` top hero, `2F` bottom-left, `B1F` bottom-right, legend footer strip), memoizes in-flight floor PNG promises, and exports `drawRoomLabels()` + 2D bounding-box `LabelPlacer` (including `placeCircleAvoidingBoxes()`).

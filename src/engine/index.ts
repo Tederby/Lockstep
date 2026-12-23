@@ -7,3 +7,4 @@ export * from './intel.js';
 export * from './simulation.js';
 export * from './gameState.js';
 export * from './botAi.js';
+export * from './stepAdvisor.js';

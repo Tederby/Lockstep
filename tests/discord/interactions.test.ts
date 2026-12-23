@@ -13,6 +13,7 @@ import {
   handleButtonInteraction,
   handleSelectMenuInteraction
 } from '../../src/discord/interactions.js';
+import { buildPersonalMapPayload } from '../../src/discord/personalMapPayload.js';
 import {
   buildSlashCommands,
   handleLockstepControlCommand
@@ -635,5 +636,52 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     };
     expect(row2Json.components.length).toBeLessThanOrEqual(5);
     expect(row2Json.components.some((b) => b.custom_id === CUSTOM_IDS.TUTORIAL_START)).toBe(true);
+    expect(row2Json.components.some((b) => b.custom_id === CUSTOM_IDS.TOGGLE_STEP_ADVISOR)).toBe(true);
+  });
+
+  it('gates TOGGLE_STEP_ADVISOR to Host and toggles 💡 Saran Langkah inside personalMapPayload', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+
+    // Non-host cannot toggle
+    const nonHostBtn = {
+      guild,
+      customId: CUSTOM_IDS.TOGGLE_STEP_ADVISOR,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(nonHostBtn, controller);
+    expect(nonHostBtn.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('Host Lobby'),
+        flags: MessageFlags.Ephemeral
+      })
+    );
+    expect(controller.getSession('g1')?.state.config.stepAdvisorEnabled).toBe(true);
+
+    // Host toggles advisor OFF
+    const hostBtn = {
+      guild,
+      customId: CUSTOM_IDS.TOGGLE_STEP_ADVISOR,
+      user: { id: 'u1' },
+      memberPermissions: null,
+      deferUpdate: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(hostBtn, controller);
+    expect(hostBtn.deferUpdate).toHaveBeenCalledTimes(1);
+    expect(controller.getSession('g1')?.state.config.stepAdvisorEnabled).toBe(false);
+
+    // Start match & inspect Step-0 personal map payload with advisor OFF vs ON
+    await controller.startMatch(guild);
+    const session = controller.getSession('g1')!;
+    const aliveId = Object.values(session.state.players).find((p) => p.alive)!.id;
+
+    const payloadOff = buildPersonalMapPayload(controller.map, session, aliveId);
+    expect(payloadOff?.embeds?.[0]?.data.description).not.toContain('Saran Langkah');
+
+    session.state.config.stepAdvisorEnabled = true;
+    const payloadOn = buildPersonalMapPayload(controller.map, session, aliveId);
+    expect(payloadOn?.embeds?.[0]?.data.description).toContain('Saran Langkah 1');
   });
 });

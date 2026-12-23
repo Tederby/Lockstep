@@ -639,6 +639,7 @@ export async function handleButtonInteraction(
     id === CUSTOM_IDS.DEV_PACING_TOGGLE ||
     id === CUSTOM_IDS.DEV_NEXT_PHASE ||
     id === CUSTOM_IDS.TOGGLE_VOICE_SFX ||
+    id === CUSTOM_IDS.TOGGLE_STEP_ADVISOR ||
     id === CUSTOM_IDS.START_GAME
   ) {
     if (!isManager) {
@@ -663,6 +664,14 @@ export async function handleButtonInteraction(
     await interaction.deferUpdate();
     await controller.updateLobbySettings(guild, {
       voiceSfxEnabled: !session.state.config.voiceSfxEnabled
+    });
+    return;
+  }
+
+  if (id === CUSTOM_IDS.TOGGLE_STEP_ADVISOR) {
+    await interaction.deferUpdate();
+    await controller.updateLobbySettings(guild, {
+      stepAdvisorEnabled: !session.state.config.stepAdvisorEnabled
     });
     return;
   }

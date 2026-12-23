@@ -90,6 +90,7 @@ export interface GameConfig {
   highRiskTaskCount: number;
   spectatorMapMode: SpectatorMapMode;
   voiceSfxEnabled: boolean;
+  stepAdvisorEnabled: boolean;
   minPlayers: number;
   maxPlayers: number;
   seed?: number;
