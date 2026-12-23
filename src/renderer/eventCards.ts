@@ -1,8 +1,11 @@
 import { createCanvas, type Canvas, type SKRSContext2D } from '@napi-rs/canvas';
+import { getNodeMap } from '../engine/graph.js';
 import type {
   CorpseDiscoveryEvent,
   GameResult,
+  MapDefinition,
   MissingPlayerNotice,
+  StepSimulationResult,
   VoteResolution
 } from '../engine/types.js';
 
@@ -28,7 +31,12 @@ type SealEmblem =
   | 'verdict_exec'
   | 'verdict_skip'
   | 'gameover_good'
-  | 'gameover_evil';
+  | 'gameover_evil'
+  | 'task'
+  | 'gimmick'
+  | 'tkp'
+  | 'scream'
+  | 'dagger';
 
 function drawSealEmblem(ctx: SKRSContext2D, sx: number, sy: number, emblem: SealEmblem): void {
   ctx.save();
@@ -102,6 +110,63 @@ function drawSealEmblem(ctx: SKRSContext2D, sx: number, sy: number, emblem: Seal
     ctx.lineTo(sx - 3.5, sy - 3.5);
     ctx.closePath();
     ctx.fill();
+  } else if (emblem === 'task') {
+    // Crisp vector checkmark
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(sx - 9, sy + 1);
+    ctx.lineTo(sx - 2, sy + 8);
+    ctx.lineTo(sx + 10, sy - 7);
+    ctx.stroke();
+  } else if (emblem === 'gimmick') {
+    // Compass diamond + center dot
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - 11);
+    ctx.lineTo(sx + 9, sy);
+    ctx.lineTo(sx, sy + 11);
+    ctx.lineTo(sx - 9, sy);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (emblem === 'tkp') {
+    // Magnifying lens
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(sx - 2, sy - 2, 7.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(sx + 3.5, sy + 3.5);
+    ctx.lineTo(sx + 10.5, sy + 10.5);
+    ctx.stroke();
+  } else if (emblem === 'scream') {
+    // Concentric acoustic wave arcs
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    for (const r of [7, 12]) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, Math.PI - 0.7, Math.PI + 0.7);
+      ctx.stroke();
+    }
+  } else if (emblem === 'dagger') {
+    // Vector blade + crossguard
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(sx + 9, sy - 9);
+    ctx.lineTo(sx - 6, sy + 6);
+    ctx.moveTo(sx - 8, sy + 8);
+    ctx.lineTo(sx - 10, sy + 10);
+    ctx.moveTo(sx - 6, sy - 1);
+    ctx.lineTo(sx + 1, sy + 6);
+    ctx.stroke();
   }
 
   ctx.restore();
@@ -359,4 +424,270 @@ export async function renderGameOverCard(params: {
     accent
   );
   return canvas.encode('webp', 84);
+}
+
+export type PersonalEventCardKind =
+  | 'murder_witness'
+  | 'murder_scream'
+  | 'devil_kill'
+  | 'corpse_found'
+  | 'task_completed'
+  | 'tkp_revisit'
+  | 'gimmick';
+
+export interface PersonalEventCardSpec {
+  kind: PersonalEventCardKind;
+  eyebrow: string;
+  title: string;
+  bodyLines: string[];
+  footer: string;
+  accent?: 'crimson' | 'brass' | 'verdigris' | 'sepia';
+}
+
+function wrapCardParagraphs(
+  ctx: SKRSContext2D,
+  paragraphs: readonly string[],
+  maxWidth: number,
+  maxLines = 4
+): string[] {
+  const result: string[] = [];
+  for (const para of paragraphs) {
+    const words = para.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    let line = '';
+    for (const word of words) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        line = candidate;
+      } else {
+        if (line) result.push(line);
+        line = word;
+        if (result.length >= maxLines) break;
+      }
+    }
+    if (result.length >= maxLines) break;
+    if (line) result.push(line);
+    if (result.length >= maxLines) break;
+  }
+  return result.slice(0, maxLines);
+}
+
+function truncateCardTitle(ctx: SKRSContext2D, title: string, maxWidth: number): string {
+  if (ctx.measureText(title).width <= maxWidth) return title;
+  let trimmed = title;
+  while (trimmed.length > 4 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return `${trimmed}…`;
+}
+
+/**
+ * General-purpose Diegetic Parchment Personal Event Card (760x340 WebP, < 100 KB).
+ * Attached as Embed #2 alongside the personal map whenever a notable personal event
+ * occurs during a roaming step (task completion, room gimmick, TKP revisit, witness, kill, etc.).
+ */
+export async function renderPersonalEventCard(spec: PersonalEventCardSpec): Promise<Buffer> {
+  const accentColor =
+    spec.accent === 'crimson'
+      ? PALETTE.waxRed
+      : spec.accent === 'verdigris'
+        ? PALETTE.verdigris
+        : spec.accent === 'sepia'
+          ? PALETTE.sepia
+          : PALETTE.brass;
+
+  const emblem: SealEmblem =
+    spec.kind === 'murder_witness' || spec.kind === 'corpse_found'
+      ? 'corpse'
+      : spec.kind === 'devil_kill'
+        ? 'dagger'
+        : spec.kind === 'murder_scream'
+          ? 'scream'
+          : spec.kind === 'task_completed'
+            ? 'task'
+            : spec.kind === 'tkp_revisit'
+              ? 'tkp'
+              : 'gimmick';
+
+  const { canvas, ctx } = createParchmentCard(accentColor, emblem);
+
+  ctx.font = 'bold 28px Georgia, "Times New Roman", serif';
+  const fittedTitle = truncateCardTitle(ctx, spec.title, EVENT_CARD_WIDTH - 160);
+
+  ctx.font = '18px Georgia, "Times New Roman", serif';
+  const wrappedBody = wrapCardParagraphs(ctx, spec.bodyLines, EVENT_CARD_WIDTH - 88, 4);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  ctx.fillStyle = accentColor;
+  ctx.font = 'italic bold 14px Georgia, "Times New Roman", serif';
+  ctx.fillText(spec.eyebrow, 44, 42);
+
+  ctx.fillStyle = PALETTE.ink;
+  ctx.font = 'bold 28px Georgia, "Times New Roman", serif';
+  ctx.fillText(fittedTitle, 44, 68);
+
+  ctx.strokeStyle = accentColor;
+  ctx.globalAlpha = 0.55;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(44, 112);
+  ctx.lineTo(EVENT_CARD_WIDTH - 44, 112);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  ctx.fillStyle = '#332721';
+  ctx.font = '18px Georgia, "Times New Roman", serif';
+  let y = 132;
+  for (const line of wrappedBody) {
+    ctx.fillText(line, 44, y);
+    y += 32;
+  }
+
+  ctx.fillStyle = PALETTE.sepia;
+  ctx.font = 'italic 13px Georgia, "Times New Roman", serif';
+  ctx.fillText(spec.footer, 44, EVENT_CARD_HEIGHT - 46);
+
+  return canvas.encode('webp', 84);
+}
+
+/**
+ * Selects the highest-priority notable personal event card for a player on the resolved step,
+ * or returns `null` if the step was a quiet movement with no special interaction/event.
+ */
+export function selectPersonalEventCardSpec(
+  map: MapDefinition,
+  simulation: StepSimulationResult,
+  playerId: string,
+  themeTitle = 'LOCKSTEP'
+): PersonalEventCardSpec | null {
+  const nodeMap = getNodeMap(map);
+  const roomName = (rid: string) => nodeMap.get(rid)?.name ?? rid;
+  const goodIntel = simulation.goodIntelByPlayer[playerId];
+  const devilIntel = simulation.devilIntelByPlayer[playerId];
+  const stepTag = `${themeTitle} · Siklus ${simulation.cycle} · Langkah ${simulation.step}`;
+
+  // 1. Explicit Murder Witness (Good)
+  const witness = goodIntel?.murderWitnesses?.[0];
+  if (witness) {
+    return {
+      kind: 'murder_witness',
+      eyebrow: `${stepTag} · Kesaksian Langsung`,
+      title: 'Saksi Pembunuhan!',
+      bodyLines: [
+        `Kamu melihat langsung ${witness.killerName} membunuh ${witness.victimName} di ${roomName(witness.roomId)}.`,
+        'Alarm TKP otomatis berbunyi dan seluruh penghuni segera ditarik ke Ruang Sidang.'
+      ],
+      footer: 'Bukti langsung • Sampaikan kesaksianmu saat rapat sidang dibuka',
+      accent: 'crimson'
+    };
+  }
+
+  // 2. Devil Kill Success
+  if (devilIntel?.killSummary) {
+    const k = devilIntel.killSummary;
+    return {
+      kind: 'devil_kill',
+      eyebrow: `${stepTag} · Eksekusi Devil`,
+      title: `Eliminasi: ${k.targetName}`,
+      bodyLines: [
+        `${k.targetName} berhasil dilumpuhkan di ${roomName(k.roomId)} sebelum sempat berpindah.`,
+        'Kuota 1 eliminasi siklus ini terpakai. Bangun alibi bersih atau dinginkan suhu mayat di Insinerator.'
+      ],
+      footer: 'Jejak rahasia Devil • Jangan tinggalkan saksi eksplisit',
+      accent: 'crimson'
+    };
+  }
+
+  // 3. Corpse Found by This Player
+  const found = simulation.corpseDiscoveries.find((d) => d.finderId === playerId);
+  if (found) {
+    const isFresh = found.triggersEmergencyMeeting !== false;
+    const tempText = found.temperature === 'warm' ? 'Hangat (0–1 langkah)' : 'Dingin (>= 2 langkah / Insinerator)';
+    return {
+      kind: 'corpse_found',
+      eyebrow: `${stepTag} · Temuan Mayat`,
+      title: isFresh ? `Mayat Baru: ${found.victimName}` : `TKP Lama: ${found.victimName}`,
+      bodyLines: [
+        `Lokasi: ${roomName(found.roomId)} · Kondisi tubuh: ${tempText}.`,
+        isFresh
+          ? 'Korban baru gugur pada siklus ini — alarm berbunyi dan semua ditarik ke Ruang Sidang!'
+          : 'Korban sudah gugur sejak siklus sebelumnya. TKP tercatat untuk rapat nanti, fase roaming tetap berlanjut.'
+      ],
+      footer: isFresh ? 'Alarm Ruang Sidang aktif' : 'Roaming berlanjut • TKP kini terbuka di denah publik',
+      accent: isFresh ? 'crimson' : 'sepia'
+    };
+  }
+
+  // 4. Murder Scream Heard (Good)
+  const scream = goodIntel?.murderScreams?.[0];
+  if (scream) {
+    return {
+      kind: 'murder_scream',
+      eyebrow: `${stepTag} · Suara Mencurigakan`,
+      title: 'Teriakan Terdengar!',
+      bodyLines: [
+        `Terdengar teriakan dari arah ${roomName(scream.roomId)} di balik dinding/pintu terdekat.`,
+        'Identitas pelaku tidak terlihat dan alarm tidak berbunyi otomatis. Waspadai jalur keluar ruangan tersebut.'
+      ],
+      footer: 'Petunjuk implisit • Catat siapa yang baru keluar dari sekitar lokasi itu',
+      accent: 'crimson'
+    };
+  }
+
+  // 5. Task Completed (Good)
+  if (goodIntel?.taskCompletion) {
+    const tc = goodIntel.taskCompletion;
+    return {
+      kind: 'task_completed',
+      eyebrow: `${stepTag} · ${tc.risk === 'high' ? 'Tugas Risiko Tinggi' : 'Tugas Manor'}`,
+      title: `Selesai: ${tc.taskTitle}`,
+      bodyLines: [
+        `Lokasi: ${roomName(tc.roomId)}.`,
+        tc.rewardClue
+      ],
+      footer: tc.blockedDevilStalk
+        ? 'Efek khusus aktif • Mode Buntuti Devil diblokir pada langkah berikutnya'
+        : 'Tugas selesai otomatis • Gunakan petunjuk ini saat diskusi',
+      accent: tc.risk === 'high' ? 'brass' : 'verdigris'
+    };
+  }
+
+  // 6. Post-Meeting TKP Revisit (Good or Devil)
+  const tkp = goodIntel?.tkpRevisit ?? devilIntel?.tkpRevisit;
+  if (tkp) {
+    const isTamper = tkp.action === 'tampered';
+    return {
+      kind: 'tkp_revisit',
+      eyebrow: `${stepTag} · ${isTamper ? 'Manipulasi TKP' : 'Investigasi TKP'}`,
+      title: isTamper ? `Bukti Dihapus: ${tkp.victimName}` : `Forensik TKP: ${tkp.victimName}`,
+      bodyLines: [
+        `Lokasi: ${roomName(tkp.roomId)}.`,
+        tkp.summary
+      ],
+      footer: isTamper
+        ? 'Forensik TKP telah dikaburkan untuk mengacaukan deduksi Tahanan'
+        : 'Hasil forensik pribadi • Cocokkan dengan alibi lantai para pemain',
+      accent: isTamper ? 'crimson' : 'brass'
+    };
+  }
+
+  // 7. Room Gimmick Activated (Good or Devil)
+  const gimmick = goodIntel?.gimmickOutcome ?? devilIntel?.gimmickOutcome;
+  if (gimmick) {
+    return {
+      kind: 'gimmick',
+      eyebrow: `${stepTag} · Gimmick Ruangan`,
+      title: gimmick.gimmickName,
+      bodyLines: [
+        `Ruangan: ${roomName(gimmick.roomId)}.`,
+        gimmick.summary
+      ],
+      footer: 'Efek ruangan aktif otomatis saat mengakhiri langkah di ruangan ini',
+      accent: 'brass'
+    };
+  }
+
+  return null;
 }

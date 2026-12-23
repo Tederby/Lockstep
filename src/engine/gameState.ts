@@ -1,4 +1,5 @@
 import type {
+  CorpseDiscoveryEvent,
   CycleReport,
   Faction,
   GameConfig,
@@ -45,6 +46,7 @@ export function createInitialGameState(
     players: {},
     playerOrder: [],
     corpses: [],
+    cycleDiscoveredCorpses: [],
     cycleKillUsed: false,
     devilStalkBlockedNextStep: false,
     incineratorUsedThisCycle: false,
@@ -75,6 +77,16 @@ export function getAlivePlayers(state: GameState): PlayerState[] {
   return state.playerOrder
     .map((id) => state.players[id]!)
     .filter((p) => p.alive && !p.spectator);
+}
+
+/**
+ * Returns true if any corpse discovery in the list belongs to a fresh victim from the current
+ * cycle (previously alive at cycle start) and therefore triggers an immediate Forced Return.
+ */
+export function hasFreshCorpseDiscoveryTrigger(
+  discoveries: readonly CorpseDiscoveryEvent[] | undefined
+): boolean {
+  return Boolean(discoveries?.some((d) => d.triggersEmergencyMeeting !== false));
 }
 
 /**
@@ -448,6 +460,7 @@ export function startGame(
     readyToRoamIds: [],
     players: nextPlayers,
     corpses: [],
+    cycleDiscoveredCorpses: [],
     cycleKillUsed: false,
     devilStalkBlockedNextStep: false,
     incineratorUsedThisCycle: false,
@@ -701,11 +714,18 @@ export function resolveCurrentRoamingStep(
     }
   }
 
+  const existingDiscoveryIds = new Set(state.cycleDiscoveredCorpses.map((d) => d.corpseId));
+  const nextCycleDiscoveries = [
+    ...state.cycleDiscoveredCorpses,
+    ...stepResult.corpseDiscoveries.filter((d) => !existingDiscoveryIds.has(d.corpseId))
+  ];
+
   let nextState: GameState = {
     ...state,
     phase: 'ROAMING_PAUSE',
     players: nextPlayers,
     corpses: stepResult.nextCorpses,
+    cycleDiscoveredCorpses: nextCycleDiscoveries,
     cycleKillUsed: state.cycleKillUsed || stepResult.kills.length > 0,
     devilStalkBlockedNextStep: stepResult.devilStalkBlockedNextStep,
     incineratorUsedThisCycle: stepResult.incineratorUsed,
@@ -748,8 +768,9 @@ export function advanceFromRoamingPause(
   }
 
   const discoveredThisStep = state.lastStepResult?.corpseDiscoveries ?? [];
+  const triggeredByFreshCorpse = hasFreshCorpseDiscoveryTrigger(discoveredThisStep);
   const shouldReturnToMeeting =
-    discoveredThisStep.length > 0 || state.step >= state.config.roamingStepsPerCycle;
+    triggeredByFreshCorpse || state.step >= state.config.roamingStepsPerCycle;
 
   if (!shouldReturnToMeeting) {
     return {
@@ -828,10 +849,17 @@ export function advanceFromRoamingPause(
   }
 
   const finalCorpses = forcedReturnResult.nextCorpses;
-  const combinedDiscoveries = [
+  const seenDiscoveryIds = new Set<string>();
+  const combinedDiscoveries: CorpseDiscoveryEvent[] = [];
+  for (const d of [
+    ...state.cycleDiscoveredCorpses,
     ...discoveredThisStep,
     ...forcedReturnResult.corpseDiscoveries
-  ];
+  ]) {
+    if (seenDiscoveryIds.has(d.corpseId)) continue;
+    seenDiscoveryIds.add(d.corpseId);
+    combinedDiscoveries.push(d);
+  }
   const finalMissingNotices: MissingPlayerNotice[] = finalCorpses
     .filter((c) => !c.discovered)
     .map((c) => ({
@@ -848,7 +876,7 @@ export function advanceFromRoamingPause(
 
   const cycleReport: CycleReport = {
     cycle: state.cycle,
-    trigger: combinedDiscoveries.length > 0 ? 'corpse_discovered' : 'steps_completed',
+    trigger: triggeredByFreshCorpse ? 'corpse_discovered' : 'steps_completed',
     corpseDiscoveries: combinedDiscoveries,
     missingNotices: finalMissingNotices,
     abandonedAnomalies: abandoned.anomalies,
@@ -1067,6 +1095,7 @@ export function advanceFromVoteResult(
     cycle: state.cycle + 1,
     step: 1,
     corpses: nextCorpses,
+    cycleDiscoveredCorpses: [],
     cycleKillUsed: false,
     devilStalkBlockedNextStep: false,
     incineratorUsedThisCycle: false,

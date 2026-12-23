@@ -27,6 +27,7 @@ import {
   createInitialGameState,
   enterDiscussionVote,
   getAlivePlayers,
+  hasFreshCorpseDiscoveryTrigger,
   haveAllAliveReadyToRoam,
   haveAllAliveSubmittedStepIntents,
   registerPlayer,
@@ -272,7 +273,7 @@ export class GameController {
     } else if (phase === 'ROAMING_PAUSE') {
       const isPreReturn =
         session.state.step >= session.state.config.roamingStepsPerCycle &&
-        (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+        !hasFreshCorpseDiscoveryTrigger(session.state.lastStepResult?.corpseDiscoveries);
       ms = (isPreReturn
         ? session.state.config.returnPrepPauseSeconds
         : session.state.config.roamingStepPauseSeconds) * 1000;
@@ -1011,7 +1012,7 @@ export class GameController {
     try {
       const theme = getTheme(session.state.config.themeId);
       const willEnterMeeting =
-        (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) > 0 ||
+        hasFreshCorpseDiscoveryTrigger(session.state.lastStepResult?.corpseDiscoveries) ||
         session.state.step >= session.state.config.roamingStepsPerCycle;
 
       // Dev Test bots may trigger a Tick-0 pre-return kill before Forced Return

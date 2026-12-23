@@ -19,7 +19,9 @@ import {
   renderBriefingCard,
   renderCorpseEventCard,
   renderGameOverCard,
-  renderVoteVerdictCard
+  renderPersonalEventCard,
+  renderVoteVerdictCard,
+  selectPersonalEventCardSpec
 } from './eventCards.js';
 import type { AvatarCache } from './avatarCache.js';
 
@@ -37,6 +39,7 @@ export class RoundRenderCache {
   private spectatorBuffer: Buffer | null = null;
   private eventCardBuffer: Buffer | null = null;
   private playerBuffers = new Map<string, Buffer>();
+  private playerCardBuffers = new Map<string, Buffer>();
   private format: 'webp' | 'png' = 'webp';
 
   public async preRenderStep(
@@ -48,6 +51,7 @@ export class RoundRenderCache {
     this.publicBuffer = null;
     this.spectatorBuffer = null;
     this.playerBuffers.clear();
+    this.playerCardBuffers.clear();
     this.cycleNumber = simulation.cycle;
     this.stepNumber = simulation.step;
     this.format = options.format ?? 'webp';
@@ -62,6 +66,12 @@ export class RoundRenderCache {
         playerDisplayName: displayName
       });
       this.playerBuffers.set(playerId, buf);
+
+      const cardSpec = selectPersonalEventCardSpec(map, simulation, playerId, options.themeTitle);
+      if (cardSpec) {
+        const cardBuf = await renderPersonalEventCard(cardSpec);
+        this.playerCardBuffers.set(playerId, cardBuf);
+      }
     }
 
     for (const [playerId, devilIntel] of Object.entries(simulation.devilIntelByPlayer)) {
@@ -71,6 +81,12 @@ export class RoundRenderCache {
         playerDisplayName: displayName
       });
       this.playerBuffers.set(playerId, buf);
+
+      const cardSpec = selectPersonalEventCardSpec(map, simulation, playerId, options.themeTitle);
+      if (cardSpec) {
+        const cardBuf = await renderPersonalEventCard(cardSpec);
+        this.playerCardBuffers.set(playerId, cardBuf);
+      }
     }
   }
 
@@ -116,6 +132,7 @@ export class RoundRenderCache {
     this.publicBuffer = null;
     this.spectatorBuffer = null;
     this.playerBuffers.clear();
+    this.playerCardBuffers.clear();
     this.cycleNumber = state.cycle;
     this.stepNumber = 0;
     this.format = options.format ?? 'webp';
@@ -273,6 +290,10 @@ export class RoundRenderCache {
     return this.playerBuffers.get(playerId) ?? null;
   }
 
+  public getPlayerCard(playerId: string): Buffer | null {
+    return this.playerCardBuffers.get(playerId) ?? null;
+  }
+
   public getCachedPlayerCount(): number {
     return this.playerBuffers.size;
   }
@@ -284,5 +305,6 @@ export class RoundRenderCache {
     this.spectatorBuffer = null;
     this.eventCardBuffer = null;
     this.playerBuffers.clear();
+    this.playerCardBuffers.clear();
   }
 }

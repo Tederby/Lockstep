@@ -15,7 +15,11 @@ import {
 import { getRoomGimmick } from '../config/gimmicks.js';
 import { getSelectableNodes } from '../config/mapLoader.js';
 import { getTheme } from '../config/themes.js';
-import { getActivePlayers, getAlivePlayers } from '../engine/gameState.js';
+import {
+  getActivePlayers,
+  getAlivePlayers,
+  hasFreshCorpseDiscoveryTrigger
+} from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
 import type { GameState, MapDefinition } from '../engine/types.js';
 import type { RoundRenderCache } from '../renderer/cache.js';
@@ -396,7 +400,7 @@ export class DashboardManager {
       const isPreReturnPause =
         !isStep &&
         state.step >= state.config.roamingStepsPerCycle &&
-        (state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+        !hasFreshCorpseDiscoveryTrigger(state.lastStepResult?.corpseDiscoveries);
 
       descLines.push(
         `🔇 Semua mic di <#${voiceChannelId}> sedang di-mute.`,

@@ -234,7 +234,8 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
         finderName: finder.displayName,
         temperature: 'warm',
         cycle,
-        step
+        step,
+        triggersEmergencyMeeting: true
       });
     }
 
@@ -641,7 +642,8 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
         finderName: finder.displayName,
         temperature,
         cycle,
-        step
+        step,
+        triggersEmergencyMeeting: corpse.killedCycle === cycle
       });
     }
   }

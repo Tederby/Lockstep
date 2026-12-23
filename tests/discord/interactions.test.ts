@@ -715,4 +715,34 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     const payloadOn = buildPersonalMapPayload(controller.map, session, aliveId);
     expect(payloadOn?.embeds?.[0]?.data.description).toContain('Saran Langkah 1');
   });
+
+  it('attaches general-purpose Personal Event Card as Embed #2 alongside Personal Map when a room gimmick/event triggers', async () => {
+    const { controller, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+    await controller.startMatch(guild);
+    await controller.enterRoamingFromBriefingPhase(guild);
+    const session = controller.getSession('g1')!;
+
+    const goodPlayers = Object.values(session.state.players).filter((p) => p.faction === 'GOOD');
+    const gimmickPlayer = goodPlayers[0]!;
+    const quietPlayer = goodPlayers[1]!;
+
+    // Clear tasks so quietPlayer has zero events while gimmickPlayer triggers f2_atelier Sensor B1F
+    session.state.cycleTasks = {};
+    await controller.submitRoamingChoice(guild, gimmickPlayer.id, 'f2_atelier');
+    await controller.submitRoamingChoice(guild, quietPlayer.id, 'f1_parlor');
+    await controller.resolveCurrentStep(guild);
+
+    const gimmickPayload = buildPersonalMapPayload(controller.map, session, gimmickPlayer.id);
+    expect(gimmickPayload?.embeds).toHaveLength(2);
+    expect(gimmickPayload?.files).toHaveLength(2);
+    expect(gimmickPayload?.files.map((f) => f.name)).toEqual([
+      'lockstep-personal.webp',
+      'lockstep-event-card.webp'
+    ]);
+
+    const quietPayload = buildPersonalMapPayload(controller.map, session, quietPlayer.id);
+    expect(quietPayload?.embeds).toHaveLength(1);
+    expect(quietPayload?.files).toHaveLength(1);
+  });
 });

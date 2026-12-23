@@ -11,7 +11,12 @@ import {
 import { getRoomGimmick, listRoomGimmicks } from '../config/gimmicks.js';
 import { getSelectableNodes } from '../config/mapLoader.js';
 import { getTheme, listThemeIds } from '../config/themes.js';
-import { getAlivePlayers, getKillableGoodTargetsInRoom, submitStepIntent } from '../engine/gameState.js';
+import {
+  getAlivePlayers,
+  getKillableGoodTargetsInRoom,
+  hasFreshCorpseDiscoveryTrigger,
+  submitStepIntent
+} from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
 import type { SpectatorMapMode } from '../engine/types.js';
 import { CUSTOM_IDS } from './dashboardManager.js';
@@ -322,7 +327,7 @@ function buildStepConfirmationPayload(
     const isPreReturnPause =
       state.phase === 'ROAMING_PAUSE' &&
       state.step >= state.config.roamingStepsPerCycle &&
-      (state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+      !hasFreshCorpseDiscoveryTrigger(state.lastStepResult?.corpseDiscoveries);
     const highRiskRooms = Object.values(state.cycleTasks)
       .filter((t) => !t.completed && t.risk === 'high' && state.players[t.playerId]?.alive)
       .map((t) => nodeMap.get(t.roomId)?.shortLabel ?? t.roomId);
@@ -440,7 +445,7 @@ function buildDevilActionPanel(
   const isPreReturnPause =
     state.phase === 'ROAMING_PAUSE' &&
     state.step >= state.config.roamingStepsPerCycle &&
-    (state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+    !hasFreshCorpseDiscoveryTrigger(state.lastStepResult?.corpseDiscoveries);
 
   const armedKillId = isPreReturnPause
     ? state.stepIntents[playerId]?.killTargetId
@@ -853,7 +858,7 @@ export async function handleButtonInteraction(
     const isPreReturnPause =
       session.state.phase === 'ROAMING_PAUSE' &&
       session.state.step >= session.state.config.roamingStepsPerCycle &&
-      (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+      !hasFreshCorpseDiscoveryTrigger(session.state.lastStepResult?.corpseDiscoveries);
     if (
       session.state.phase !== 'ROAMING_STEP' &&
       session.state.phase !== 'BRIEFING_MEETING' &&
@@ -891,7 +896,7 @@ export async function handleButtonInteraction(
     const isPreReturnPause =
       session.state.phase === 'ROAMING_PAUSE' &&
       session.state.step >= session.state.config.roamingStepsPerCycle &&
-      (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+      !hasFreshCorpseDiscoveryTrigger(session.state.lastStepResult?.corpseDiscoveries);
     if (session.transitioning || (session.state.phase !== 'ROAMING_STEP' && !isPreReturnPause)) {
       await interaction.reply({
         content: '⚠️ Jendela kill sudah tertutup.',
@@ -1240,7 +1245,7 @@ export async function handleSelectMenuInteraction(
     const isPreReturnPause =
       session.state.phase === 'ROAMING_PAUSE' &&
       session.state.step >= session.state.config.roamingStepsPerCycle &&
-      (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+      !hasFreshCorpseDiscoveryTrigger(session.state.lastStepResult?.corpseDiscoveries);
     if (session.transitioning || (session.state.phase !== 'ROAMING_STEP' && !isPreReturnPause)) {
       await interaction.reply({ content: '⚠️ Jendela kill sudah tertutup.', flags: MessageFlags.Ephemeral });
       return;

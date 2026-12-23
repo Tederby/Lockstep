@@ -1,5 +1,16 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — General-Purpose Personal Event Card (Embed #2) & Fresh-Only Corpse Emergency Return
+- **Fresh-Only Corpse Discovery Alarm (`src/engine/types.ts`, `src/engine/simulation.ts`, `src/engine/gameState.ts`, `src/discord/`):**
+  - Added `triggersEmergencyMeeting` (`corpse.killedCycle === cycle`) on `CorpseDiscoveryEvent`, `cycleDiscoveredCorpses` on `GameState`, and pure helper `hasFreshCorpseDiscoveryTrigger()`.
+  - Discovering an older undiscovered corpse from a previous cycle (`killedCycle < cycle`) now marks `discovered = true`, opens the TKP, notifies the finder, and logs the discovery into `cycleDiscoveredCorpses` for the end-of-cycle `DAY_REPORT` **without** dragging everyone back to `f1_courtroom`. Only fresh current-cycle victims trigger immediate Forced Return.
+- **General-Purpose Personal Event Card (`src/renderer/eventCards.ts`, `src/renderer/cache.ts`, `src/discord/personalMapPayload.ts`, `src/renderer/testRender.ts`):**
+  - Added word-wrapped `renderPersonalEventCard()` (`760×340` Diegetic parchment WebP with vector wax-seal emblems: `task`, `gimmick`, `tkp`, `scream`, `dagger`, `corpse`) and priority selector `selectPersonalEventCardSpec()`.
+  - Pre-rendered per-player cards sequentially into `RoundRenderCache.playerCardBuffers` and attached them as contextual **Embed #2** (`attachment://lockstep-event-card.webp`) right beneath the personal map inside `buildPersonalMapPayload()`.
+- **Verification & Tests (`tests/engine/gameState.test.ts`, `tests/renderer/mapRenderer.test.ts`, `tests/discord/interactions.test.ts`):**
+  - Verified old-cycle vs fresh-cycle corpse discovery transitions, personal card RAM caching, and 2-embed/2-file payload behavior.
+  - `npm run typecheck`, `npm run build`, `npm test` (**12 suites, 53/53 passing**), and `npm run test:render` (`event_personal.webp` **19.2 KB**, visually verified) all passing.
+
 ## 2026-12-23 — Map Intuitiveness Overhaul, Outdoor/Corridor Path Fixes & 3-Floor Roaming Dropdowns
 - **Map Topology & Label Offsets (`src/config/map.json`):**
   - Removed selectable `ext_front_yard` (`Halaman Depan`), added direct exterior front-porch junction `ext_south_gate` `(557, 476)` so `Lobi Utama ↔ Guesthouse (R. Api/Air/Tanah)` turns directly right and `Lobi Utama ↔ Gudang Luar` turns left-then-up with zero western overshoot, and promoted `f1_ws_corridor` to selectable **`Jalan Belakang (1F)`** (maintaining 24 selectable rooms).

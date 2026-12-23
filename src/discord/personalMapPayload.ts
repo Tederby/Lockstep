@@ -9,7 +9,8 @@ import {
 import {
   canViewSpectatorMap,
   getAlivePlayers,
-  getKillableGoodTargetsInRoom
+  getKillableGoodTargetsInRoom,
+  hasFreshCorpseDiscoveryTrigger
 } from '../engine/gameState.js';
 import { getNodeMap } from '../engine/graph.js';
 import {
@@ -294,6 +295,16 @@ export function buildPersonalMapPayload(
     if (goodIntel.tkpRevisit) {
       lines.push(`🔍 **Investigasi TKP:** ${goodIntel.tkpRevisit.summary}`);
     }
+    const foundBySelf = sim.corpseDiscoveries.find((d) => d.finderId === player.id);
+    if (foundBySelf) {
+      const rName = nodeMap.get(foundBySelf.roomId)?.name ?? foundBySelf.roomId;
+      const isFresh = foundBySelf.triggersEmergencyMeeting !== false;
+      lines.push(
+        isFresh
+          ? `🚨 **Temuan Mayat Baru:** Kamu menemukan **${foundBySelf.victimName}** di **${rName}**! *(Alarm Ruang Sidang berbunyi)*`
+          : `🕯️ **Temuan TKP Lama:** Kamu menemukan mayat **${foundBySelf.victimName}** (gugur siklus lalu) di **${rName}**. *(TKP tercatat, roaming tetap berlanjut)*`
+      );
+    }
   } else if (devilIntel) {
     const startName = nodeMap.get(devilIntel.path.startRoomId)?.shortLabel ?? devilIntel.path.startRoomId;
     const endName = nodeMap.get(devilIntel.path.endRoomId)?.shortLabel ?? devilIntel.path.endRoomId;
@@ -334,12 +345,25 @@ export function buildPersonalMapPayload(
     if (devilIntel.tkpRevisit) {
       lines.push(`🧪 **Manipulasi TKP:** ${devilIntel.tkpRevisit.summary}`);
     }
+    const foundBySelfDevil = sim.corpseDiscoveries.find((d) => d.finderId === player.id);
+    if (foundBySelfDevil) {
+      const rName = nodeMap.get(foundBySelfDevil.roomId)?.name ?? foundBySelfDevil.roomId;
+      const isFresh = foundBySelfDevil.triggersEmergencyMeeting !== false;
+      lines.push(
+        isFresh
+          ? `🚨 **Temuan Mayat Baru:** Kamu menemukan **${foundBySelfDevil.victimName}** di **${rName}** *(alarm sidang aktif)*`
+          : `🕯️ **Temuan TKP Lama:** Kamu menemukan **${foundBySelfDevil.victimName}** (siklus lalu) di **${rName}** *(roaming berlanjut)*`
+      );
+    }
 
     // Direct under-map `🗡️ Bunuh` button/dropdown when Devil shares a room with killable Good player(s)
+    const hasFreshAlarm = hasFreshCorpseDiscoveryTrigger(
+      session.state.lastStepResult?.corpseDiscoveries
+    );
     const isPreReturnPause =
       session.state.phase === 'ROAMING_PAUSE' &&
       session.state.step >= session.state.config.roamingStepsPerCycle &&
-      (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+      !hasFreshAlarm;
     if (session.state.phase === 'ROAMING_STEP' || isPreReturnPause) {
       const killTargets = getKillableGoodTargetsInRoom(
         session.state,
@@ -384,15 +408,17 @@ export function buildPersonalMapPayload(
     }
   }
 
+  const hasFreshAlarm = hasFreshCorpseDiscoveryTrigger(
+    session.state.lastStepResult?.corpseDiscoveries
+  );
   const isPreReturnPause =
     session.state.phase === 'ROAMING_PAUSE' &&
     session.state.step >= session.state.config.roamingStepsPerCycle &&
-    (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0;
+    !hasFreshAlarm;
   const canAdviseNextMove =
     session.state.config.stepAdvisorEnabled &&
     (session.state.phase === 'ROAMING_STEP' ||
-      (session.state.phase === 'ROAMING_PAUSE' &&
-        (session.state.lastStepResult?.corpseDiscoveries.length ?? 0) === 0));
+      (session.state.phase === 'ROAMING_PAUSE' && !hasFreshAlarm));
 
   if (canAdviseNextMove) {
     const recs = getStepRecommendationsForPlayer(session.state, map, player.id, {
@@ -405,11 +431,21 @@ export function buildPersonalMapPayload(
     );
   }
 
-  const embed = new EmbedBuilder()
+  const mapEmbed = new EmbedBuilder()
     .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x5c4b3b)
     .setTitle(`🗺️ Peta & Catatan — Siklus ${sim.cycle} · Langkah ${sim.step}`)
     .setDescription(lines.join('\n'))
     .setImage(`attachment://lockstep-personal.${ext}`);
 
-  return { embeds: [embed], files, ...(components.length > 0 ? { components } : {}) };
+  const embeds: EmbedBuilder[] = [mapEmbed];
+  const cardBuf = session.renderCache.getPlayerCard(player.id);
+  if (cardBuf) {
+    files.push(new AttachmentBuilder(cardBuf, { name: 'lockstep-event-card.webp' }));
+    const eventEmbed = new EmbedBuilder()
+      .setColor(player.faction === 'EVIL' ? 0x8b1e24 : 0x8c622b)
+      .setImage('attachment://lockstep-event-card.webp');
+    embeds.push(eventEmbed);
+  }
+
+  return { embeds, files, ...(components.length > 0 ? { components } : {}) };
 }

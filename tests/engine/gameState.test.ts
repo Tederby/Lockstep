@@ -176,4 +176,102 @@ describe('Lockstep v2 GameState Machine & Host Lobby', () => {
     expect(canViewSpectatorMap(offMode, 'spec1')).toBe(false);
     expect(canViewSpectatorMap(offMode, 'unregistered')).toBe(false);
   });
+
+  it('triggers emergency courtroom return ONLY for fresh current-cycle corpses, not older undiscovered corpses from prior cycles', () => {
+    let state = createInitialGameState(
+      createDefaultConfig({ evilCount: 1, roamingStepsPerCycle: 3 }),
+      map,
+      777
+    );
+    for (let i = 1; i <= 6; i++) {
+      state = registerPlayer(state, `p${i}`, `P${i}`, map.hubNodeId);
+    }
+    state = startGame(state, map, { roleOverrides: { p1: 'devil' } });
+    state = startRoamingFromBriefing(state);
+
+    // Simulate Cycle 2 Step 1 with an undiscovered corpse left over from Cycle 1 (killedCycle: 1)
+    state = {
+      ...state,
+      cycle: 2,
+      step: 1,
+      players: {
+        ...state.players,
+        p6: { ...state.players['p6']!, alive: false, deathCycle: 1, deathStep: 2, deathCause: 'devil_kill' }
+      },
+      corpses: [
+        {
+          id: 'old_corpse_c1',
+          victimId: 'p6',
+          victimName: 'P6',
+          killerId: 'p1',
+          roomId: 'f2_library',
+          floor: '2F',
+          killedCycle: 1,
+          killedStep: 2,
+          discovered: false,
+          incineratedTamper: false,
+          tkpRevisitActive: false,
+          forensicWipedByDevil: false,
+          investigatedByIds: []
+        }
+      ],
+      cycleDiscoveredCorpses: []
+    };
+
+    // p2 enters f2_library on Cycle 2 Step 1 and discovers the OLD Cycle 1 corpse
+    state = submitStepIntent(state, { playerId: 'p2', destinationRoomId: 'f2_library' }, map);
+    const step1 = resolveCurrentRoamingStep(state, map);
+    state = step1.state;
+
+    expect(step1.stepResult.corpseDiscoveries).toHaveLength(1);
+    expect(step1.stepResult.corpseDiscoveries[0]?.corpseId).toBe('old_corpse_c1');
+    expect(step1.stepResult.corpseDiscoveries[0]?.triggersEmergencyMeeting).toBe(false);
+    expect(state.corpses[0]?.discovered).toBe(true);
+    expect(state.cycleDiscoveredCorpses).toHaveLength(1);
+
+    // Advancing from pause must NOT drag players back to courtroom — roaming continues to Step 2!
+    const afterOldCorpse = advanceFromRoamingPause(state, map);
+    expect(afterOldCorpse.enteredMeeting).toBe(false);
+    expect(afterOldCorpse.state.phase).toBe('ROAMING_STEP');
+    expect(afterOldCorpse.state.step).toBe(2);
+
+    // Now test a FRESH Cycle 2 victim discovered on Cycle 2 Step 2 -> MUST trigger immediate return!
+    state = {
+      ...afterOldCorpse.state,
+      corpses: [
+        ...afterOldCorpse.state.corpses,
+        {
+          id: 'fresh_corpse_c2',
+          victimId: 'p5',
+          victimName: 'P5',
+          killerId: 'p1',
+          roomId: 'f1_dining_hall',
+          floor: '1F',
+          killedCycle: 2,
+          killedStep: 1,
+          discovered: false,
+          incineratedTamper: false,
+          tkpRevisitActive: false,
+          forensicWipedByDevil: false,
+          investigatedByIds: []
+        }
+      ],
+      players: {
+        ...afterOldCorpse.state.players,
+        p5: { ...afterOldCorpse.state.players['p5']!, alive: false, deathCycle: 2, deathStep: 1, deathCause: 'devil_kill' }
+      }
+    };
+    state = submitStepIntent(state, { playerId: 'p3', destinationRoomId: 'f1_dining_hall' }, map);
+    const step2 = resolveCurrentRoamingStep(state, map);
+    state = step2.state;
+    expect(step2.stepResult.corpseDiscoveries[0]?.triggersEmergencyMeeting).toBe(true);
+
+    const afterFreshCorpse = advanceFromRoamingPause(state, map);
+    expect(afterFreshCorpse.enteredMeeting).toBe(true);
+    expect(afterFreshCorpse.state.phase).toBe('DAY_REPORT');
+    // Both the earlier Cycle 1 corpse discovery AND the fresh Cycle 2 corpse appear in DAY_REPORT
+    const reportedIds = afterFreshCorpse.cycleReport?.corpseDiscoveries.map((d) => d.corpseId) ?? [];
+    expect(reportedIds).toContain('old_corpse_c1');
+    expect(reportedIds).toContain('fresh_corpse_c2');
+  });
 });

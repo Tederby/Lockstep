@@ -5,7 +5,12 @@ import { createSeededRng } from '../engine/rng.js';
 import { simulateRoamingStep } from '../engine/simulation.js';
 import type { PlayerState, StepIntent, TaskAssignment } from '../engine/types.js';
 import { MAX_EVENT_CARD_BYTES, MAX_RECOMMENDED_BUFFER_BYTES, RoundRenderCache } from './cache.js';
-import { renderBriefingCard, renderCorpseEventCard, renderVoteVerdictCard } from './eventCards.js';
+import {
+  renderBriefingCard,
+  renderCorpseEventCard,
+  renderPersonalEventCard,
+  renderVoteVerdictCard
+} from './eventCards.js';
 
 function makePlayer(id: string, displayName: string, role: PlayerState['role'], room: string): PlayerState {
   return {
@@ -125,6 +130,18 @@ async function runVisualHarness(): Promise<void> {
     themeTitle: 'LOCKSTEP — Manosaba Manor'
   });
 
+  const personalCardBuf = await renderPersonalEventCard({
+    kind: 'task_completed',
+    eyebrow: 'LOCKSTEP — Manosaba Manor · Siklus 2 · Langkah 1 · Tugas Risiko Tinggi',
+    title: 'Selesai: Audit Arsip Utama',
+    bodyLines: [
+      'Lokasi: Klinik (1F).',
+      'Jejak Devil terdeteksi melintasi Perpustakaan (2F) pada langkah sebelumnya dan mode Buntuti Devil diblokir 1 langkah.'
+    ],
+    footer: 'Efek khusus aktif • Mode Buntuti Devil diblokir pada langkah berikutnya',
+    accent: 'brass'
+  });
+
   const outDir = resolve(process.cwd(), 'tmp-renders');
   mkdirSync(outDir, { recursive: true });
 
@@ -135,7 +152,8 @@ async function runVisualHarness(): Promise<void> {
     { filename: 'spectator_godview.webp', buf: cache.getSpectatorMap(), limit: MAX_RECOMMENDED_BUFFER_BYTES },
     { filename: 'event_briefing.webp', buf: briefingBuf, limit: MAX_EVENT_CARD_BYTES },
     { filename: 'event_corpse.webp', buf: corpseBuf, limit: MAX_EVENT_CARD_BYTES },
-    { filename: 'event_verdict.webp', buf: verdictBuf, limit: MAX_EVENT_CARD_BYTES }
+    { filename: 'event_verdict.webp', buf: verdictBuf, limit: MAX_EVENT_CARD_BYTES },
+    { filename: 'event_personal.webp', buf: personalCardBuf, limit: MAX_EVENT_CARD_BYTES }
   ];
 
   let exceeded = false;

@@ -248,6 +248,8 @@ export interface CorpseDiscoveryEvent {
   temperature: 'warm' | 'cold';
   cycle: number;
   step: number;
+  /** True only when the victim died during the current cycle (triggers immediate Forced Return to courtroom). */
+  triggersEmergencyMeeting?: boolean;
 }
 
 export interface MissingPlayerNotice {
@@ -461,6 +463,8 @@ export interface GameState {
   players: Record<string, PlayerState>;
   playerOrder: string[];
   corpses: CorpseState[];
+  /** Corpse discoveries logged during the current cycle (including prior-cycle corpses that did not trigger emergency return). */
+  cycleDiscoveredCorpses: CorpseDiscoveryEvent[];
   cycleKillUsed: boolean;
   devilStalkBlockedNextStep: boolean;
   incineratorUsedThisCycle: boolean;

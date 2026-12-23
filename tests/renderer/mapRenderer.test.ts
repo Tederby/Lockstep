@@ -11,6 +11,7 @@ import {
   renderBriefingCard,
   renderCorpseEventCard,
   renderGameOverCard,
+  renderPersonalEventCard,
   renderVoteVerdictCard
 } from '../../src/renderer/eventCards.js';
 import type { PlayerState, StepIntent } from '../../src/engine/types.js';
@@ -93,8 +94,23 @@ describe('Diegetic 3-Floor Folio Renderer & Event Cards (v2)', () => {
       expect(buf!.byteLength).toBeLessThan(MAX_RECOMMENDED_BUFFER_BYTES);
     }
     expect(cache.getPlayerMap('v1')).toBeNull();
+    // d1 executed a kill so cache pre-rendered a personal event card for d1; g1 walked quietly to f1_lounge (no gimmick/task) -> null
+    const d1Card = cache.getPlayerCard('d1');
+    expect(d1Card).not.toBeNull();
+    expect(d1Card!.subarray(0, 4).equals(riff)).toBe(true);
+    expect(d1Card!.subarray(8, 12).equals(webp)).toBe(true);
+    expect(d1Card!.byteLength).toBeLessThan(MAX_EVENT_CARD_BYTES);
+    expect(cache.getPlayerCard('g1')).toBeNull();
 
     const cards = [
+      await renderPersonalEventCard({
+        kind: 'gimmick',
+        eyebrow: 'LOCKSTEP · Gimmick Ruangan',
+        title: 'Arsip Sensor Manor',
+        bodyLines: ['Ruangan: Perpustakaan (2F).', 'Lalu-lintas tertinggi langkah lalu di Lobi Utama (1F).'],
+        footer: 'Efek ruangan aktif otomatis',
+        accent: 'brass'
+      }),
       await renderBriefingCard({ cycle: 1, activeTaskCount: 2, highRiskCount: 1 }),
       await renderCorpseEventCard({
         cycle: 1,
