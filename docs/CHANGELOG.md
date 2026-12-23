@@ -1,5 +1,20 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Web Companion Gameplay Parity, PWA Service Worker, E2E Server Tests & Contribution Docs
+- **Backend Step Advisor Projection & Server Helper (`src/web/protocol.ts`, `src/web/timelineProjector.ts`, `src/web/webServer.ts`):**
+  - Added `WebStepRecommendation` DTO and projected zero-leak tactical recommendations via `getStepRecommendationsForPlayer()` on `WebPrivateSelf.stepRecommendations` when `stepAdvisorEnabled` is enabled during `BRIEFING_MEETING`, `ROAMING_STEP`, and Pre-Return `ROAMING_PAUSE`.
+  - Added `LockstepWebServer.getPort()` for ephemeral-port testing.
+- **Web Companion Frontend Parity & PWA Assets (`web/`):**
+  - Added contextual Room Gimmick target selectors (`Kotak Suara` player target for Good at `f1_courtroom`, `Saklar Blackout` room target for Devil at `ext_warehouse`/`ext_sunroom`), full alive-player Devil Stalk dropdown, and immediate Devil Pre-Return Kill buttons during `ROAMING_PAUSE`.
+  - Added clickable `💡 Saran Langkah Taktis` recommendation cards inside Dossier `Info` tab, plus parchment phase recap cards and auto-opening dismissible modal for `DAY_REPORT`, `VOTE_RESULT`, and `GAME_OVER` full role reveals.
+  - Added vector crimson wax-seal icon (`web/public/icon.svg`), manifest `icons` entry (`web/public/manifest.json`), and production Service Worker (`web/public/sw.js`) caching static/map assets while keeping `/api/*` and `/ws` strictly network-only.
+- **Contribution Guides & README (`CONTRIBUTING.md`, `AGENTS.md`, `README.md`):**
+  - Added `CONTRIBUTING.md` covering human contributor & AI Agent Harness workflows, hard invariants, single-branch `main` modes, Vercel + Cloudflare Tunnel deployment, verification matrix, and Windows PowerShell 5.1 pitfalls.
+  - Added root `AGENTS.md` concise AI Agent Harness contract and updated `README.md` to match current v2 Hybrid PWA + Discord Bot state.
+- **Verification & Tests (`tests/web/timelineProjector.test.ts`, `tests/web/webServer.test.ts`):**
+  - Added end-to-end `LockstepWebServer` HTTP/CORS/WS tests (`/api/health`, CORS `OPTIONS`/`GET /api/map`, `/assets/maps/1f.png`, WS `401`, live `SESSION_SNAPSHOT` + `SUBMIT_STEP_INTENT` → `STEP_PLAYBACK_TIMELINE` + `STEP_FINALIZED`, and Lobby PWA toggle OFF `4002`/`403` enforcement).
+  - `npm run typecheck`, `npm run build` (`dist/` + `web/dist/`), and `npm test` (**16 suites, 68/68 passing**) verified cleanly.
+
 ## 2026-12-23 — Unified `main` Branch: Per-Match Lobby PWA Toggle (Default ON) & Vercel + Cloudflare Tunnel Support
 - **Unified Single Branch (`main`):**
   - Fast-forward merged `pwa` into `main` and added startup mode switches (`WEB_ENABLED` default `true`, `--bot-only` / `--pwa` CLI flags, plus `dev:bot`, `start:bot`, `start:pwa`, `build:bot` scripts in `package.json`).

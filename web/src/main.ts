@@ -42,7 +42,9 @@ interface AppUiState {
   draftStalkTargetId?: string;
   draftIgnoreCorpse: boolean;
   draftBlackoutRoomId?: string;
+  draftGimmickPlayerId?: string;
   lastCycleObserved: number;
+  lastModalKey: string;
 }
 
 function createSessionAdapter(): ClientSessionAdapter {
@@ -97,6 +99,7 @@ async function bootstrap(): Promise<void> {
   const selRoomNameEl = byId<HTMLElement>('selRoomName');
   const selRoomHintEl = byId<HTMLElement>('selRoomHint');
   const selMetaEl = byId<HTMLElement>('selMeta');
+  const gimmickTargetBarEl = byId<HTMLElement>('gimmickTargetBar');
   const devilQuickBarEl = byId<HTMLElement>('devilQuickBar');
   const stayBtn = byId<HTMLButtonElement>('stayBtn');
   const confirmBtn = byId<HTMLButtonElement>('confirmBtn');
@@ -113,6 +116,15 @@ async function bootstrap(): Promise<void> {
   const objectiveTextEl = byId<HTMLElement>('objectiveText');
   const devilInfoCardEl = byId<HTMLElement>('devilInfoCard');
   const devilInfoContentEl = byId<HTMLElement>('devilInfoContent');
+  const phaseSummaryCardEl = byId<HTMLElement>('phaseSummaryCard');
+  const phaseSummaryHeadingEl = byId<HTMLElement>('phaseSummaryHeading');
+  const phaseSummaryBodyEl = byId<HTMLElement>('phaseSummaryBody');
+  const advisorCardEl = byId<HTMLElement>('advisorCard');
+  const advisorListEl = byId<HTMLElement>('advisorList');
+  const phaseModalEl = byId<HTMLElement>('phaseModal');
+  const phaseModalTitleEl = byId<HTMLElement>('phaseModalTitle');
+  const phaseModalBodyEl = byId<HTMLElement>('phaseModalBody');
+  const phaseModalCloseBtn = byId<HTMLButtonElement>('phaseModalClose');
 
   if (adapter.mode === 'mock') {
     resetBtn.style.display = 'inline-flex';
@@ -146,7 +158,8 @@ async function bootstrap(): Promise<void> {
     explicitSeenByActor: {},
     suspectMarks: {},
     draftIgnoreCorpse: false,
-    lastCycleObserved: 1
+    lastCycleObserved: 1,
+    lastModalKey: ''
   };
 
   let bannerHideTimer: number | null = null;
@@ -265,6 +278,7 @@ async function bootstrap(): Promise<void> {
       state.draftKillTargetId = undefined;
       state.draftStalkTargetId = undefined;
       state.draftBlackoutRoomId = undefined;
+      state.draftGimmickPlayerId = undefined;
     }
 
     state.snapshot = snapshot;
@@ -452,9 +466,84 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  function renderGimmickTargetBar(snap: WebSessionSnapshot): void {
+    if (state.isPlayingBack || snap.phase !== 'ROAMING_STEP' || !snap.self.alive || snap.self.spectator) {
+      gimmickTargetBarEl.style.display = 'none';
+      gimmickTargetBarEl.innerHTML = '';
+      return;
+    }
+
+    const effectiveRoomId = state.selectedRoomId ?? snap.self.currentRoomId;
+    gimmickTargetBarEl.innerHTML = '';
+
+    if (snap.self.faction === 'GOOD' && effectiveRoomId === 'f1_courtroom') {
+      const others = snap.players.filter((p) => p.alive && !p.spectator && p.id !== snap.self.id);
+      if (others.length > 0) {
+        const select = document.createElement('select');
+        select.className = 'parchment-select';
+        select.setAttribute('aria-label', 'Target Kotak Suara');
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = '⚖ Kotak Suara: pilih pemain (opsional)';
+        select.appendChild(emptyOpt);
+        for (const p of others) {
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = `Cek vote rapat lalu: ${p.displayName}`;
+          opt.selected = state.draftGimmickPlayerId === p.id;
+          select.appendChild(opt);
+        }
+        select.addEventListener('change', () => {
+          boardSfx.tap();
+          state.draftGimmickPlayerId = select.value || undefined;
+        });
+        gimmickTargetBarEl.appendChild(select);
+        gimmickTargetBarEl.style.display = 'flex';
+        return;
+      }
+    }
+
+    if (
+      snap.self.role === 'devil' &&
+      (effectiveRoomId === 'ext_warehouse' || effectiveRoomId === 'ext_sunroom')
+    ) {
+      const select = document.createElement('select');
+      select.className = 'parchment-select';
+      select.setAttribute('aria-label', 'Target Saklar Blackout');
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = '⚡ Saklar Blackout: pilih ruangan target';
+      select.appendChild(emptyOpt);
+      for (const roomId of mapIndex.selectableIds) {
+        const node = mapIndex.nodeMap.get(roomId);
+        const opt = document.createElement('option');
+        opt.value = roomId;
+        opt.textContent = `Blackout: ${node ? `${node.shortLabel} (${node.floor})` : roomId}`;
+        opt.selected = state.draftBlackoutRoomId === roomId;
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', () => {
+        boardSfx.tap();
+        state.draftBlackoutRoomId = select.value || undefined;
+      });
+      gimmickTargetBarEl.appendChild(select);
+      gimmickTargetBarEl.style.display = 'flex';
+      return;
+    }
+
+    gimmickTargetBarEl.style.display = 'none';
+  }
+
   function renderDevilQuickBar(snap: WebSessionSnapshot): void {
     const devil = snap.self.devilIntel;
-    if (snap.self.role !== 'devil' || !devil || !snap.self.alive || snap.phase !== 'ROAMING_STEP') {
+    const isPreReturnWindow =
+      snap.phase === 'ROAMING_PAUSE' && Boolean(devil && devil.killableTargets.length > 0);
+    if (
+      snap.self.role !== 'devil' ||
+      !devil ||
+      !snap.self.alive ||
+      (snap.phase !== 'ROAMING_STEP' && !isPreReturnWindow)
+    ) {
       devilQuickBarEl.style.display = 'none';
       devilQuickBarEl.innerHTML = '';
       return;
@@ -466,49 +555,228 @@ async function bootstrap(): Promise<void> {
     for (const target of devil.killableTargets) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      const selected = state.draftKillTargetId === target.id;
+      const activeKillId = isPreReturnWindow
+        ? snap.self.armedKillTargetId
+        : state.draftKillTargetId;
+      const selected = activeKillId === target.id;
       btn.className = `mini-action${selected ? ' selected' : ''}`;
-      btn.textContent = selected ? `🗡️ Batal Kill ${target.displayName}` : `🗡️ Kill ${target.displayName}`;
+      btn.textContent = selected
+        ? `🗡️ Batal Kill ${target.displayName}`
+        : `🗡️ Kill ${target.displayName}`;
       btn.addEventListener('click', () => {
         boardSfx.tap();
-        state.draftKillTargetId = selected ? undefined : target.id;
-        renderHUD();
+        if (isPreReturnWindow) {
+          const nextTarget = selected ? '' : target.id;
+          adapter.submitStepIntent({
+            destinationRoomId: 'STAY',
+            killTargetId: nextTarget
+          });
+          showBanner(
+            nextTarget
+              ? `🗡️ Kill Pra-Kembali dikunci: ${target.displayName}`
+              : '↩️ Kill Pra-Kembali dibatalkan.',
+            2800
+          );
+        } else {
+          state.draftKillTargetId = selected ? undefined : target.id;
+          renderHUD();
+        }
       });
       devilQuickBarEl.appendChild(btn);
     }
 
-    const ignoreBtn = document.createElement('button');
-    ignoreBtn.type = 'button';
-    ignoreBtn.className = `mini-action${state.draftIgnoreCorpse ? ' selected' : ''}`;
-    ignoreBtn.textContent = state.draftIgnoreCorpse ? '✅ Abaikan Mayat: ON' : '🙈 Abaikan Mayat';
-    ignoreBtn.addEventListener('click', () => {
-      boardSfx.tap();
-      state.draftIgnoreCorpse = !state.draftIgnoreCorpse;
-      renderHUD();
-    });
-    devilQuickBarEl.appendChild(ignoreBtn);
+    if (snap.phase === 'ROAMING_STEP') {
+      const ignoreBtn = document.createElement('button');
+      ignoreBtn.type = 'button';
+      ignoreBtn.className = `mini-action${state.draftIgnoreCorpse ? ' selected' : ''}`;
+      ignoreBtn.textContent = state.draftIgnoreCorpse ? '✅ Abaikan Mayat: ON' : '🙈 Abaikan Mayat';
+      ignoreBtn.addEventListener('click', () => {
+        boardSfx.tap();
+        state.draftIgnoreCorpse = !state.draftIgnoreCorpse;
+        renderHUD();
+      });
+      devilQuickBarEl.appendChild(ignoreBtn);
 
-    if (!devil.stalkBlockedNextStep) {
-      const firstTarget = snap.players.find((p) => p.alive && !p.spectator && p.id !== snap.self.id);
-      if (firstTarget) {
-        const stalkBtn = document.createElement('button');
-        stalkBtn.type = 'button';
-        const stalkOn = state.draftStalkTargetId === firstTarget.id;
-        stalkBtn.className = `mini-action${stalkOn ? ' selected' : ''}`;
-        stalkBtn.textContent = stalkOn
-          ? `👣 Buntuti ${firstTarget.displayName}: ON`
-          : `👣 Buntuti ${firstTarget.displayName}`;
-        stalkBtn.addEventListener('click', () => {
-          boardSfx.tap();
-          state.draftStalkTargetId = stalkOn ? undefined : firstTarget.id;
-          if (state.draftStalkTargetId && !state.selectedRoomId) {
-            state.selectedRoomId = snap.self.currentRoomId;
-            state.previewPath = [snap.self.currentRoomId];
+      if (!devil.stalkBlockedNextStep) {
+        const stalkTargets = snap.players.filter(
+          (p) => p.alive && !p.spectator && p.id !== snap.self.id
+        );
+        if (stalkTargets.length > 0) {
+          const stalkSelect = document.createElement('select');
+          stalkSelect.className = 'parchment-select';
+          stalkSelect.setAttribute('aria-label', 'Buntuti Target 1 Langkah');
+          const emptyOpt = document.createElement('option');
+          emptyOpt.value = '';
+          emptyOpt.textContent = '👣 Buntuti 1 langkah (opsional)';
+          stalkSelect.appendChild(emptyOpt);
+          for (const target of stalkTargets) {
+            const opt = document.createElement('option');
+            opt.value = target.id;
+            opt.textContent = `Buntuti: ${target.displayName}`;
+            opt.selected = state.draftStalkTargetId === target.id;
+            stalkSelect.appendChild(opt);
           }
-          renderAll();
-        });
-        devilQuickBarEl.appendChild(stalkBtn);
+          stalkSelect.addEventListener('change', () => {
+            boardSfx.tap();
+            state.draftStalkTargetId = stalkSelect.value || undefined;
+            if (state.draftStalkTargetId && !state.selectedRoomId) {
+              state.selectedRoomId = snap.self.currentRoomId;
+              state.previewPath = [snap.self.currentRoomId];
+            }
+            renderAll();
+          });
+          devilQuickBarEl.appendChild(stalkSelect);
+        }
       }
+    }
+  }
+
+  function renderAdvisorCard(snap: WebSessionSnapshot): void {
+    const recs = snap.self.stepRecommendations ?? [];
+    if (recs.length === 0) {
+      advisorCardEl.style.display = 'none';
+      advisorListEl.innerHTML = '';
+      return;
+    }
+
+    advisorCardEl.style.display = 'block';
+    advisorListEl.innerHTML = '';
+    for (const rec of recs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `advisor-item cat-${rec.category}`;
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'advisor-badge';
+      badgeEl.textContent = rec.badge;
+      const hintEl = document.createElement('span');
+      hintEl.className = 'advisor-hint';
+      hintEl.textContent = rec.actionHint;
+      const reasonEl = document.createElement('span');
+      reasonEl.className = 'advisor-reason';
+      reasonEl.textContent = rec.reason;
+      btn.append(badgeEl, hintEl, reasonEl);
+      if (rec.roomId) {
+        const targetRoomId = rec.roomId;
+        btn.addEventListener('click', () => {
+          const node = mapIndex.nodeMap.get(targetRoomId);
+          if (node) {
+            state.activeFloor = node.floor;
+          }
+          selectRoom(targetRoomId);
+          dossierPanelEl.classList.remove('open');
+          if (node) gestures.focusOnX(node.x);
+        });
+      }
+      advisorListEl.appendChild(btn);
+    }
+  }
+
+  function buildPhaseRecapFragment(snap: WebSessionSnapshot): {
+    heading: string;
+    fragment: DocumentFragment;
+  } | null {
+    const frag = document.createDocumentFragment();
+    const appendLine = (text: string, strong = false) => {
+      const p = document.createElement('p');
+      p.style.margin = '0';
+      if (strong) p.style.fontWeight = '700';
+      p.textContent = text;
+      frag.appendChild(p);
+    };
+
+    if ((snap.phase === 'DAY_REPORT' || snap.phase === 'DISCUSSION_VOTE') && snap.dayReportSummary) {
+      const rep = snap.dayReportSummary;
+      if (rep.corpseDiscoveries.length === 0 && rep.missingNotices.length === 0) {
+        appendLine('Tidak ada korban jiwa yang dilaporkan pada siklus ini.', true);
+      }
+      for (const d of rep.corpseDiscoveries) {
+        const rName = mapIndex.nodeMap.get(d.roomId)?.shortLabel ?? d.roomId;
+        const temp = d.temperature === 'warm' ? 'hangat' : 'dingin';
+        appendLine(`🩸 ${d.victimName} ditemukan di ${rName} oleh ${d.finderName} (kondisi: ${temp}).`, true);
+      }
+      for (const m of rep.missingNotices) {
+        appendLine(`❓ ${m.victimName} tidak kembali — jejak terakhir terputus di lantai ${m.lastFloor}.`);
+      }
+      appendLine(`📊 Tugas selesai siklus ini: ${rep.tasksCompletedThisCycle}`);
+      return { heading: `Laporan Sidang • Siklus ${snap.cycle}`, fragment: frag };
+    }
+
+    if (snap.phase === 'VOTE_RESULT' && snap.lastVoteResolution) {
+      const res = snap.lastVoteResolution;
+      if (res.executedDisplayName) {
+        appendLine(`⚖️ Sidang memutuskan: ${res.executedDisplayName} dieksekusi.`, true);
+      } else if (res.reason === 'tie_no_execution') {
+        appendLine('⚖️ Hasil suara seri — tidak ada yang dieksekusi.', true);
+      } else {
+        appendLine('⚖️ Sidang sepakat melewati voting (Skip).', true);
+      }
+      const entries = Object.entries(res.tally).sort((a, b) => b[1] - a[1]);
+      for (const [targetId, count] of entries) {
+        const row = document.createElement('div');
+        row.className = 'verdict-tally-row';
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent =
+          targetId === 'SKIP'
+            ? 'Lewati (Skip)'
+            : (snap.players.find((p) => p.id === targetId)?.displayName ?? targetId);
+        const countSpan = document.createElement('strong');
+        countSpan.textContent = `${count} suara`;
+        row.append(nameSpan, countSpan);
+        frag.appendChild(row);
+      }
+      return { heading: `Putusan Sidang • Siklus ${snap.cycle}`, fragment: frag };
+    }
+
+    if (snap.phase === 'GAME_OVER' && snap.gameOver) {
+      const go = snap.gameOver;
+      appendLine(
+        go.winnerFaction === 'GOOD'
+          ? `🏁 Kubu Tahanan Menang! (${go.cyclesPlayed} siklus)`
+          : `🏁 Kubu Devil Menang! (${go.cyclesPlayed} siklus)`,
+        true
+      );
+      for (const p of go.players) {
+        const row = document.createElement('div');
+        row.className = `gameover-roster-row ${p.faction === 'EVIL' ? 'evil' : 'good'}`;
+        const left = document.createElement('span');
+        left.textContent = `${p.alive ? '🟢' : '💀'} ${p.displayName}`;
+        const right = document.createElement('strong');
+        const roleLabel = p.role === 'devil' ? 'Devil' : 'Tahanan';
+        right.textContent = p.alive ? roleLabel : `${roleLabel} (S${p.deathCycle ?? '?'})`;
+        row.append(left, right);
+        frag.appendChild(row);
+      }
+      return { heading: 'Permainan Selesai — Rekap Peran', fragment: frag };
+    }
+
+    return null;
+  }
+
+  function renderPhaseRecap(snap: WebSessionSnapshot): void {
+    const recap = buildPhaseRecapFragment(snap);
+    if (!recap) {
+      phaseSummaryCardEl.style.display = 'none';
+      phaseSummaryBodyEl.innerHTML = '';
+      if (snap.phase === 'LOBBY' || snap.phase === 'ROAMING_STEP') {
+        phaseModalEl.style.display = 'none';
+      }
+      return;
+    }
+
+    phaseSummaryCardEl.style.display = 'block';
+    phaseSummaryHeadingEl.textContent = recap.heading;
+    phaseSummaryBodyEl.innerHTML = '';
+    phaseSummaryBodyEl.appendChild(recap.fragment.cloneNode(true));
+
+    const shouldAutoModal =
+      snap.phase === 'DAY_REPORT' || snap.phase === 'VOTE_RESULT' || snap.phase === 'GAME_OVER';
+    const modalKey = `${snap.phase}:${snap.cycle}`;
+    if (shouldAutoModal && state.lastModalKey !== modalKey) {
+      state.lastModalKey = modalKey;
+      phaseModalTitleEl.textContent = recap.heading;
+      phaseModalBodyEl.innerHTML = '';
+      phaseModalBodyEl.appendChild(recap.fragment);
+      phaseModalEl.style.display = 'grid';
     }
   }
 
@@ -602,6 +870,7 @@ async function bootstrap(): Promise<void> {
           : 'Menunggu';
 
     renderFloorTabs();
+    renderGimmickTargetBar(snap);
     renderDevilQuickBar(snap);
 
     if (state.isPlayingBack) {
@@ -701,6 +970,8 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    renderPhaseRecap(snap);
+    renderAdvisorCard(snap);
     renderVoteCard(snap);
     renderSuspects(snap);
 
@@ -800,6 +1071,7 @@ async function bootstrap(): Promise<void> {
         killTargetId: state.draftKillTargetId,
         stalkTargetId: state.draftStalkTargetId,
         ignoreCorpse: state.draftIgnoreCorpse,
+        gimmickTargetPlayerId: state.draftGimmickPlayerId,
         gimmickTargetRoomId: state.draftBlackoutRoomId
       });
       showBanner('Langkah dikunci — menunggu pemain lain...', 3000);
@@ -859,6 +1131,18 @@ async function bootstrap(): Promise<void> {
     dossierPanelEl.classList.remove('open');
   });
 
+  phaseModalCloseBtn.addEventListener('click', () => {
+    boardSfx.tap();
+    phaseModalEl.style.display = 'none';
+  });
+
+  phaseModalEl.addEventListener('click', (ev) => {
+    if (ev.target === phaseModalEl) {
+      boardSfx.tap();
+      phaseModalEl.style.display = 'none';
+    }
+  });
+
   for (const tab of document.querySelectorAll<HTMLButtonElement>('[data-go]')) {
     tab.addEventListener('click', () => {
       boardSfx.tap();
@@ -868,6 +1152,10 @@ async function bootstrap(): Promise<void> {
         t.classList.toggle('on', t === tab);
       });
     });
+  }
+
+  if ('serviceWorker' in navigator && import.meta.env.PROD) {
+    void navigator.serviceWorker.register('./sw.js').catch(() => undefined);
   }
 
   await adapter.connect({

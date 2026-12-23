@@ -154,4 +154,24 @@ describe('timelineProjector (Strict Anti-Cheat Snapshot & Playback Projection)',
       expect(trail.displayName).toBeUndefined();
     }
   });
+
+  it('includes stepRecommendations only when stepAdvisorEnabled is true', () => {
+    const { map, state } = createActiveRoamingGame();
+
+    const enabledSnap = projectSessionSnapshot(
+      map,
+      { ...state, config: { ...state.config, stepAdvisorEnabled: true } },
+      'civ1',
+      { guildId: 'g1' }
+    );
+    expect(enabledSnap.self.stepRecommendations?.length).toBeGreaterThan(0);
+
+    const disabledSnap = projectSessionSnapshot(
+      map,
+      { ...state, config: { ...state.config, stepAdvisorEnabled: false } },
+      'civ1',
+      { guildId: 'g1' }
+    );
+    expect(disabledSnap.self.stepRecommendations).toBeUndefined();
+  });
 });

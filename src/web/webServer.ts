@@ -184,6 +184,14 @@ export class LockstepWebServer {
     });
   }
 
+  public getPort(): number {
+    const addr = this.server.address();
+    if (addr && typeof addr === 'object') {
+      return addr.port;
+    }
+    return this.port;
+  }
+
   public async start(): Promise<void> {
     await new Promise<void>((resolveListen, rejectListen) => {
       this.server.once('error', rejectListen);

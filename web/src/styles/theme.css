@@ -1064,6 +1064,168 @@ button:focus-visible {
   flex-shrink: 0;
 }
 
+.gimmick-target-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.parchment-select {
+  appearance: none;
+  flex: 1 1 200px;
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: 5px;
+  border: 1.5px solid rgba(43, 32, 23, 0.38);
+  background: #fbf3e2;
+  color: var(--ink);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.parchment-select:focus-visible {
+  outline: 3px solid var(--brass);
+  outline-offset: 1px;
+}
+
+.advisor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.advisor-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid rgba(43, 32, 23, 0.24);
+  border-left: 3.5px solid var(--brass);
+  border-radius: 5px;
+  padding: 7px 9px;
+  background: rgba(255, 252, 244, 0.9);
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: inherit;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.advisor-item:hover {
+  background: #fffaf0;
+  border-color: var(--ink-soft);
+}
+
+.advisor-item.cat-objective,
+.advisor-item.cat-safe {
+  border-left-color: var(--verdigris);
+}
+
+.advisor-item.cat-hunt,
+.advisor-item.cat-sabotage {
+  border-left-color: var(--crimson);
+}
+
+.advisor-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.advisor-hint {
+  font-family: 'Crimson Pro', Georgia, serif;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.advisor-reason {
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  line-height: 1.35;
+}
+
+.phase-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(18, 13, 9, 0.72);
+  display: grid;
+  place-items: center;
+  z-index: 60;
+  padding: 16px;
+}
+
+.phase-modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 82dvh;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #f5ecd8 0%, #e7d8b9 100%);
+  border: 2.5px solid #946b2d;
+  border-radius: 10px;
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.65), inset 0 0 24px rgba(102, 74, 38, 0.16);
+  overflow: hidden;
+}
+
+.phase-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 15px;
+  border-bottom: 1.5px solid var(--ink-line);
+}
+
+.phase-modal-header h3 {
+  margin: 0;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+
+.phase-modal-body {
+  padding: 13px 15px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: 'Crimson Pro', Georgia, serif;
+  font-size: 15.5px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.verdict-tally-row,
+.gameover-roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: rgba(255, 250, 239, 0.72);
+  border: 1px solid rgba(43, 32, 23, 0.18);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 12.5px;
+}
+
+.gameover-roster-row.evil {
+  border-left: 3px solid var(--crimson);
+}
+
+.gameover-roster-row.good {
+  border-left: 3px solid var(--verdigris);
+}
+
 @media (max-width: 860px) {
   .hide-xs {
     display: none;

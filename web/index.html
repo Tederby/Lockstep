@@ -7,6 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Lockstep — Papan Investigasi Interaktif</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -89,6 +90,7 @@
             <span class="sel-meta" id="selMeta">Siap</span>
           </div>
 
+          <div id="gimmickTargetBar" class="gimmick-target-bar" style="display:none"></div>
           <div id="devilQuickBar" class="devil-quick-bar" style="display:none"></div>
 
           <div class="hud-buttons">
@@ -140,6 +142,16 @@
             <div id="devilInfoContent" class="objective-text"></div>
           </div>
 
+          <div class="dossier-card" id="phaseSummaryCard" data-tab="info" style="display:none">
+            <h4 id="phaseSummaryHeading">Ringkasan Sidang</h4>
+            <div id="phaseSummaryBody" class="objective-text"></div>
+          </div>
+
+          <div class="dossier-card" id="advisorCard" data-tab="info" style="display:none">
+            <h4>💡 Saran Langkah Taktis</h4>
+            <div id="advisorList" class="advisor-list"></div>
+          </div>
+
           <div class="dossier-card" data-tab="info">
             <h4>Legenda Proximity &amp; Clue</h4>
             <div class="legend-strip">
@@ -152,6 +164,16 @@
         </div>
       </aside>
     </main>
+
+    <div class="phase-modal-backdrop" id="phaseModal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="phaseModalTitle">
+      <div class="phase-modal-card">
+        <div class="phase-modal-header">
+          <h3 id="phaseModalTitle"></h3>
+          <button type="button" class="dossier-close" id="phaseModalClose" style="display:inline-block">Tutup ✕</button>
+        </div>
+        <div id="phaseModalBody" class="phase-modal-body"></div>
+      </div>
+    </div>
   </div>
   <script type="module" src="/src/main.ts"></script>
 </body>

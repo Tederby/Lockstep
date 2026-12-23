@@ -1,5 +1,6 @@
 import { getKillableGoodTargetsInRoom, hasFreshCorpseDiscoveryTrigger } from '../engine/gameState.js';
 import { buildAdjacency, getNodeMap } from '../engine/graph.js';
+import { getStepRecommendationsForPlayer } from '../engine/stepAdvisor.js';
 import type {
   FloorId,
   GameState,
@@ -401,6 +402,18 @@ export function projectSessionSnapshot(
 
   const viewerTask = viewer && viewer.faction === 'GOOD' ? state.cycleTasks[viewerId] : undefined;
   const submittedIntent = state.stepIntents[viewerId];
+  const isPreReturnPause =
+    state.phase === 'ROAMING_PAUSE' &&
+    state.step >= state.config.roamingStepsPerCycle &&
+    !hasFreshCorpseDiscoveryTrigger(state.lastStepResult?.corpseDiscoveries);
+  const stepRecommendations =
+    state.config.stepAdvisorEnabled &&
+    viewer &&
+    viewer.alive &&
+    !viewer.spectator &&
+    (state.phase === 'BRIEFING_MEETING' || state.phase === 'ROAMING_STEP' || isPreReturnPause)
+      ? getStepRecommendationsForPlayer(state, map, viewerId, { isPreReturnPause })
+      : undefined;
 
   const self: WebPrivateSelf = {
     id: viewer?.id ?? viewerId,
@@ -430,6 +443,7 @@ export function projectSessionSnapshot(
         }
       : {}),
     visibleRoommates,
+    ...(stepRecommendations && stepRecommendations.length > 0 ? { stepRecommendations } : {}),
     ...(devilIntel ? { devilIntel } : {})
   };
 

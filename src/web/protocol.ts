@@ -45,6 +45,14 @@ export interface WebDevilSelfIntel {
   }>;
 }
 
+export interface WebStepRecommendation {
+  category: 'objective' | 'intel' | 'safe' | 'hunt' | 'sabotage' | 'alibi';
+  badge: string;
+  roomId?: string;
+  actionHint: string;
+  reason: string;
+}
+
 export interface WebPrivateSelf {
   id: string;
   displayName: string;
@@ -70,6 +78,8 @@ export interface WebPrivateSelf {
   };
   /** Only players legally visible in the exact same non-blackout room as viewer. */
   visibleRoommates: WebRoommateBadge[];
+  /** Zero-leak tactical recommendations when stepAdvisorEnabled is active. */
+  stepRecommendations?: WebStepRecommendation[];
   /** Strictly omitted unless viewer.role === 'devil'. */
   devilIntel?: WebDevilSelfIntel;
 }

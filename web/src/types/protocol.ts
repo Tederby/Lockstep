@@ -102,6 +102,14 @@ export interface WebDevilSelfIntel {
   }>;
 }
 
+export interface WebStepRecommendation {
+  category: 'objective' | 'intel' | 'safe' | 'hunt' | 'sabotage' | 'alibi';
+  badge: string;
+  roomId?: string;
+  actionHint: string;
+  reason: string;
+}
+
 export interface WebPrivateSelf {
   id: string;
   displayName: string;
@@ -126,6 +134,7 @@ export interface WebPrivateSelf {
     completed: boolean;
   };
   visibleRoommates: WebRoommateBadge[];
+  stepRecommendations?: WebStepRecommendation[];
   devilIntel?: WebDevilSelfIntel;
 }
 

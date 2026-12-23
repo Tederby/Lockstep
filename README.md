@@ -1,30 +1,32 @@
 # Lockstep
 
-**Lockstep** adalah Discord Bot bergenre *Voice-Chat-first Social Deduction* berbasis denah 3 lantai + area luar *Mahou Shoujo no Majo Saiban (Manosaba)*. Seluruh alur bermain — diskusi VC, dropdown tujuan 24 ruangan + `Diam di Tempat`, tombol `Aksi Khusus`, peta investigasi 3 lantai pre-rendered, dan kartu event sidang — terpusat dalam **1 channel Dashboard (`#papan-kontrol`)** agar nyaman di HP.
+**Lockstep** adalah **Discord Bot + Mobile-First Web Companion (PWA)** bergenre *Voice-Chat-first Social Deduction* berbasis denah 3 lantai + area luar *Mahou Shoujo no Majo Saiban (Manosaba)*. Seluruh alur bermain berjalan dalam **1 channel Dashboard (`#papan-kontrol`)** dan dapat dimainkan bersama **Papan Web Interaktif (PWA)** dalam satu match yang sama.
 
 ---
 
 ## Fitur Utama (v2)
 
-- **Single-Channel Dashboard & Zero DMs:** Semua kontrol pemain (`ROAMING_DEST_SELECT`, `Hasil & Peta Pribadi`, `Aksi Khusus`, `Cek Identitas`, `Voting Anonim`) berjalan di satu pesan Dashboard persisten.
-- **Host Lobby & AFK Transfer:** Pemain pertama di VC otomatis menjadi **Host Lobby (`👑`)**; pemain lain bisa memakai **`Vote Ganti Host`** jika Host AFK (admin `Manage Channels`/`Manage Guild` selalu bisa override).
-- **Multi-Step Roaming dari `Ruang Sidang` (`f1_courtroom`):**
-  - Dimulai dari **Rapat Awal (`BRIEFING_MEETING`)** di `Ruang Sidang`.
-  - Lanjut **3–4 langkah Roaming** bergaya FNaF (*step-teleport* + jejak rute BFS terpendek) dengan **3-wave departure stagger** di Langkah 1.
-  - Dropdown publik 25 opsi (`Diam di Tempat` + 24 ruangan) muncul langsung di Dashboard saat `ROAMING_STEP` dan otomatis dibersihkan saat jeda `ROAMING_PAUSE`.
-- **Tanpa Role Khusus Statis — 8 Gimmick Ruangan:**
-  - Semua pemain berstatus `Tahanan` atau `Devil`. Kemampuan khusus aktif otomatis dari ruangan yang ditempati (`Ruang Sidang` Kotak Suara, `Perpustakaan` Arsip Sensor, `Klinik` Perlindungan 1-step & Forensik, `Insinerator` Manipulasi/Cek Suhu, `Atelier Noa` Sensor B1F, `R. Rekreasi` Sensor 1F, `Gudang Luar`/`Sunroom` Saklar Blackout).
-- **Sistem Clue 3 Tingkat:**
-  - **Implisit Lv1 (`?`):** Khusus indoor di balik dinding solid (atau akibat Blackout) — hanya tahu ada/tidaknya orang.
-  - **Implisit Lv2 (`×N`):** Melewati depan pintu ruangan — tahu jumlah orang tanpa nama.
-  - **Eksplisit (PFP Discord + Nama):** Berpapasan langsung (`same_node`/`edge_swap`) atau mengakhiri langkah di ruangan yang sama.
-- **Dual-Mode Devil, Multi-Devil & Mayat Persisten:**
-  - **Kuota bersama 1 kill/siklus.** Mode **`Sergap Ruangan` (`ambush`)** gagal aman bila kosong/ramai (`>= 2` Good; rekan Devil tidak memblokir kill). Mode **`Buru Target` (`stalk`)** aktif mulai **Langkah 2** dengan konsensus BFS terdekat.
-  - Jika ada **2+ Devil**, bot otomatis membuat Private Thread **`Devil — Ruang Gelap`** (terbuka saat Roaming, terkunci saat Rapat) dan menampilkan rencana rekan secara live di panel `Aksi Khusus`.
-  - Mayat tetap di TKP sampai ditemukan (*Opsi A2*: bila belum ditemukan, rapat hanya menyebut korban hilang di lantai terakhirnya). Setelah disidangkan, TKP aktif kembali untuk investigasi forensik atau manipulasi Devil.
-- **Tugas Enabler (Normal & Risiko Tinggi):** Devil melihat ruangan Tugas Risiko Tinggi lewat **Radar**. Menyelesaikan Tugas Risiko Tinggi mengungkap jejak Devil atau memblokir mode `Buru Target`; mengabaikan tugas memicu Blackout + anomali ambigu.
-- **Kartu Event & Folio Diegetic WebP (`@napi-rs/canvas`):** Folio 3 lantai `1280×968` (`< 90 KB`) dan kartu event `760×340` (`< 25 KB`) bergaya *Diegetic Ink-on-Parchment* di-pre-render ke RAM sebelum unmute VC.
-- **Voting Anonim, Jeda Putusan & Auto-Unmute Restart:** Voting menampilkan tally anonim diikuti jeda `VOTE_RESULT` (role reveal hanya saat `GAME_OVER`). Saat startup, bot otomatis meng-unmute seluruh VC guild terdaftar di `data/guilds.json`.
+- **Hybrid Discord Bot + Interactive PWA (Single `main` Branch):**
+  - Default **PWA aktif** dengan toggle Host per-match di Lobby (**`🌐 Mode PWA: ON/OFF`**) serta switch startup (`WEB_ENABLED=false` / `npm run start:bot`).
+  - Pemain Discord dan pemain PWA bermain serentak pada satu `GameController` in-memory dengan proyeksi anti-cheat per pemain (`src/web/timelineProjector.ts`).
+  - Papan Web menampilkan denah klik SVG (`roomPolygon`/`roomBounds`), pratinjau rute BFS, animasi pergerakan simultan **60fps**, **Last-Seen Trail** (`↗ Jejak L<n>`), **Saran Langkah Taktis** yang bisa diklik, kontrol gimmick/Devil penuh (termasuk Kill Pra-Kembali), modal ringkasan Sidang/Putusan/Game Over, dan Service Worker PWA.
+  - Siap di-deploy sebagai **Frontend Vercel (`web/`) + Backend PC Lokal via Cloudflare Tunnel** dengan tautan token ephemeral pribadi.
+- **Single-Channel Dashboard & 3-Floor Roaming Controls:**
+  - Semua kontrol pemain terpusat di `#papan-kontrol`: 3 dropdown lantai (`1F` 17 ruang, `2F` 4 ruang, `B1F` 3 ruang) + tombol **`🧍 Diam`** 1-klik (`deferReply` ephemeral), **`🗺️ Buka Peta`**, **`🩸 Aksi Devil`**, **`Cek Identitas`**, dan **`Voting Anonim`**.
+- **Host Lobby, Dev Test & Interactive Tutorial:**
+  - Pemain pertama di VC otomatis menjadi **Host Lobby (`👑`)** dengan opsi **`Vote Ganti Host`**.
+  - Mode **`🧪 Dev Test`** (`/lockstep dev-test`) mengisi kursi kosong dengan Bot AI heuristik dan mendukung switch pacing `Manual`/`Auto` secara live.
+  - **`🎓 Tutorial`** (`/lockstep tutorial`) menyediakan latihan interaktif ephemeral 4-step untuk Tahanan & Devil tanpa perlu sesi aktif.
+- **Multi-Step Roaming, 8 Gimmick Ruangan & 3-Tier Clues:**
+  - 3–4 langkah Roaming dari `Ruang Sidang` (`f1_courtroom`) dengan **3-wave departure stagger** pada Langkah 1.
+  - **8 Gimmick Ruangan** menggantikan role statis (Kotak Suara, Arsip Sensor, Klinik & Forensik, Insinerator, Sensor B1F, Sensor 1F, dan 2 Saklar Blackout).
+  - **Clue 3 Tingkat:** `implicit_presence` (dinding solid indoor / Blackout), `implicit_count` (celah pintu), dan `explicit` (papasan langsung / ruangan akhir yang sama).
+- **Devil Rework, Zero-Leak Step Advisor & Mayat Persisten:**
+  - **Tick-0 same-room kill** (sebelum perpindahan BFS) termasuk jendela **Pre-Return Kill (`n + 1`)**, **1-step pure-movement Stalk** (`Buntuti`), kuota bersama 1 kill/siklus, saksi eksplisit (auto-alarm), teriakan ruangan sebelah, dan **Radar Tugas Tinggi**.
+  - **Saran Langkah Taktis (`stepAdvisor.ts`)**: rekomendasi multi-opsi bebas bocor informasi (`💡 Saran: ON/OFF` di Lobby).
+  - **Fresh-Only Corpse Emergency Return**: hanya korban siklus aktif yang memicu penarikan darurat ke `Ruang Sidang`; mayat siklus lama tetap dicatat untuk laporan akhir siklus.
+- **Diegetic Gothic Folio & Personal Event Card (`@napi-rs/canvas`):**
+  - Folio 3 lantai `1280×1024` WebP (`< 450 KB`) dan kartu event `760×340` WebP (`< 100 KB`), termasuk **Personal Event Card** kontekstual sebagai Embed #2.
 
 ---
 
@@ -33,37 +35,73 @@
 - **Node.js** LTS (`v24.15.0` terverifikasi).
 - **Discord Bot Application** dengan **Server Members Intent** aktif dan izin channel/thread/voice (`Manage Channels`, `Manage Threads`, `Create Private Threads`, `Send Messages in Threads`, `View Channels`, `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `Manage Messages`, `Connect`, `Speak`, `Mute Members`).
 
-1. `npm install`
+1. Install dependency backend & frontend:
+   ```powershell
+   npm install
+   npm --prefix web install
+   ```
 2. Salin `.env.example` ke `.env`:
    ```env
    DISCORD_TOKEN=token_bot_discord_anda
    DISCORD_CLIENT_ID=client_id_aplikasi_anda
    DISCORD_GUILD_ID=
+
+   # Web Companion (default aktif; set false untuk mode eksklusif bot)
+   WEB_ENABLED=true
+   WEB_PORT=3000
+   WEB_PUBLIC_URL=http://localhost:3000
+   WEB_FRONTEND_URL=
+   ALLOWED_ORIGINS=
    ```
-3. Jalankan `npm run dev` (atau `npm run build` lalu `npm start`).
+3. Build dan jalankan:
+   ```powershell
+   npm run build
+   npm start              # Hybrid: Discord Bot + Papan Web (default)
+   # atau:
+   npm run start:bot      # Mode eksklusif Discord Bot (--bot-only)
+   npm run web:dev        # Preview frontend offline di http://localhost:5173/?mock=1
+   ```
+
+### Menjalankan dengan Vercel + Cloudflare Tunnel
+1. Deploy folder `web/` ke Vercel (Root Directory: `web`; otomatis menggunakan `web/vercel.json` dan menyalin denah `assets/maps/*.png` ke CDN).
+2. Di PC lokal, jalankan `npm start` lalu buka tunnel:
+   ```powershell
+   cloudflared tunnel --url http://localhost:3000
+   ```
+3. Perbarui URL tunnel tanpa restart bot:
+   ```text
+   /lockstep web-url url:https://xxxx.trycloudflare.com frontend_url:https://nama-project.vercel.app
+   ```
 
 ---
 
 ## Perintah Discord
 
-- `/lockstep-setup` *(izin `Manage Channels`)* — membuat kategori khusus (`Ruang Sidang VC` + `#papan-kontrol`). Mendukung opsi `member_role` (sembunyikan dari `@everyone`) dan `category_name`.
+- `/lockstep-setup` *(izin `Manage Channels`)* — membuat kategori khusus (`Ruang Sidang VC` + `#papan-kontrol`).
 - `/lockstep lobby` — membuka/reset Lobby (Host/Admin, atau siapa saja jika belum ada sesi).
-- `/lockstep sync-vc` — menyinkronkan ulang anggota VC ke Lobby (Host/Admin).
-- `/lockstep stop` — menghentikan sesi aktif, mengarsipkan thread, dan meng-unmute seluruh anggota VC (Host/Admin).
+- `/lockstep tutorial` — latihan interaktif ephemeral Tahanan & Devil (terbuka untuk semua member).
+- `/lockstep dev-test [players] [role] [pacing]` — mengaktifkan mode Dev Test dengan Bot AI heuristik.
+- `/lockstep web-url <url> [frontend_url]` — memperbarui URL Cloudflare Tunnel & opsional URL Vercel saat runtime.
+- `/lockstep sync-vc` — menyinkronkan ulang anggota VC ke Lobby.
+- `/lockstep stop` — menghentikan sesi aktif, mengarsipkan thread, dan meng-unmute seluruh anggota VC.
 
 ---
 
 ## Verifikasi & Pengembangan
 
-```bash
-npm run typecheck    # Strict TypeScript check
-npm run build        # Compile ke dist/
-npm test             # Seluruh test Vitest (engine, renderer, discord)
+```powershell
+npm run typecheck    # Strict TypeScript check (backend)
+npm run web:typecheck # Strict TypeScript check (frontend web/)
+npm run build        # Compile backend dist/ + Vite web/dist/
+npm run build:bot    # Compile backend dist/ saja
+npm test             # Seluruh test Vitest (engine, renderer, discord, web)
 npm run test:render  # Render sample folio & event cards WebP ke tmp-renders/
-npm run test:balance # Simulasi Monte Carlo 500 siklus x 3 langkah/cohort
+npm run test:balance # Simulasi Monte Carlo 500 siklus x (3+1) langkah/cohort
 ```
 
-Dokumentasi lengkap:
+Dokumentasi lengkap & panduan kontribusi:
+- [CONTRIBUTING.md](CONTRIBUTING.md) *(panduan kontributor manusia & AI Agent Harness)*
+- [AGENTS.md](AGENTS.md) *(kontrak ringkas AI Agent Harness)*
 - [docs/GAME_DESIGN.md](docs/GAME_DESIGN.md)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/STATE.md](docs/STATE.md)

@@ -21,6 +21,9 @@ lockstep/
 │   ├── renderer/          # Vitest WebP folio & event card sanity/size tests
 │   ├── discord/           # Vitest permissions, voice recovery, lifecycle & interaction safety tests
 │   └── web/               # Vitest token auth, anti-cheat timeline projection & Discord web-button tests
+├── CONTRIBUTING.md        # Contributor & AI Agent Harness engineering/deployment guide
+├── AGENTS.md              # Concise root AI Agent Harness contract
+├── README.md              # Project overview & quickstart
 ├── package.json
 ├── tsconfig.json
 └── vitest.config.ts
@@ -44,10 +47,10 @@ lockstep/
 - **`src/web/` (Hybrid Web Companion Bridge — Same-Process, Vercel CORS & Zero-Leak)**
   - `protocol.ts`: Strongly typed WebSocket protocol (`SESSION_SNAPSHOT`, `PHASE_CHANGED`, `STEP_PLAYBACK_TIMELINE`, `STEP_FINALIZED`, `PONG`, `ERROR`; `SUBMIT_STEP_INTENT`, `CAST_VOTE`, `TOGGLE_BRIEFING_READY`, `PING`).
   - `tokenStore.ts`: In-memory ephemeral auth store (`WebTokenStore`) issuing cryptographically random URL-safe tokens via `node:crypto`, enforcing TTL expiry, and revoking per-guild tokens on lobby reset, `GAME_OVER`, or Lobby PWA toggle-OFF.
-  - `timelineProjector.ts`: Pure anti-cheat projector (`projectSessionSnapshot`, `projectStepForPlayer`) that computes continuous corridor-waypoint playback spans ONLY during legally detected intervals (`explicit`, anonymous `door`, acoustic `wall`), strips identity fields from non-explicit sightings, omits hidden actors completely, computes per-step Last-Seen Trail markers `(x, y, floor, dirX, dirY, nextRoomLabel)`, and isolates Devil intel strictly to `role === 'devil'`.
-  - `webServer.ts`: Lightweight Node `http` + `ws` server (`LockstepWebServer`) listening on `WEB_PORT` (default `3000`) serving `web/dist/`, cached `/assets/maps/*`, `/api/map`, `/api/health`, and `WS /ws?t=<token>` with CORS allowlist (`ALLOWED_ORIGINS` / `WEB_FRONTEND_URL` / `*.vercel.app` / `localhost`), `OPTIONS` preflight, per-guild `webCompanionEnabled` guard (`403`), and 25s ping/pong heartbeats for Cloudflare Tunnel + Vercel operation.
+  - `timelineProjector.ts`: Pure anti-cheat projector (`projectSessionSnapshot`, `projectStepForPlayer`) that computes continuous corridor-waypoint playback spans ONLY during legally detected intervals (`explicit`, anonymous `door`, acoustic `wall`), strips identity fields from non-explicit sightings, omits hidden actors completely, computes per-step Last-Seen Trail markers `(x, y, floor, dirX, dirY, nextRoomLabel)`, attaches zero-leak `stepRecommendations` when `stepAdvisorEnabled` is active, and isolates Devil intel strictly to `role === 'devil'`.
+  - `webServer.ts`: Lightweight Node `http` + `ws` server (`LockstepWebServer`, exposes `getPort()`) listening on `WEB_PORT` (default `3000`) serving `web/dist/`, cached `/assets/maps/*`, `/api/map`, `/api/health`, and `WS /ws?t=<token>` with CORS allowlist (`ALLOWED_ORIGINS` / `WEB_FRONTEND_URL` / `*.vercel.app` / `localhost`), `OPTIONS` preflight, per-guild `webCompanionEnabled` guard (`403`), and 25s ping/pong heartbeats for Cloudflare Tunnel + Vercel operation.
 - **`web/` (Mobile-First Vite + TypeScript PWA Frontend — Vercel Ready)**
-  - Diegetic Gothic Investigation ink-on-parchment UI locked to `100dvh` with desktop 2-column layout and mobile slide-up 3-tab Dossier (`Log`, `Tersangka`, `Info`), PWA `manifest.json`, and `vercel.json` (with `assets/maps/*.png` copied into `web/dist/assets/maps/` on build).
+  - Diegetic Gothic Investigation ink-on-parchment UI locked to `100dvh` with desktop 2-column layout and mobile slide-up 3-tab Dossier (`Log`, `Tersangka`, `Info`), contextual Room Gimmick target selectors, Devil Stalk & Pre-Return Kill controls, clickable `💡 Saran Langkah Taktis` cards, `DAY_REPORT`/`VOTE_RESULT`/`GAME_OVER` parchment recap modal, PWA `manifest.json`, `icon.svg`, production Service Worker (`sw.js`, keeping `/api/*` and `/ws` network-only), and `vercel.json` (with `assets/maps/*.png` copied into `web/dist/assets/maps/` on build).
   - `ClientSessionAdapter` abstraction (`src/adapters/sessionAdapter.ts`) with `WebSocketSessionAdapter` (live `?t=<token>` resolving backend origin via `?api=` → `VITE_API_URL` → `window.location.origin` with auto-reconnect) and `MockSessionAdapter` (`?mock=1` standalone dev preview), isolating transport/auth for future Discord Activity SDK integration.
   - Cached floorplan images + SVG overlay (`src/board/mapRenderer.ts`), pointer pan & pinch-to-zoom (`src/board/gestures.ts`), client BFS preview (`src/board/graph.ts`), 60fps `requestAnimationFrame` simultaneous playback with stair floor auto-switching and per-step Last-Seen Trail arrows, plus synthesized Web Audio API board SFX (`src/audio/sfx.ts`).
 
