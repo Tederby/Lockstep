@@ -160,7 +160,7 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_storage"],
-      "labelOffset": [-28, -20],
+      "labelOffset": [-38, -20],
       "roomBounds": [193, 81, 329, 143]
     },
     {

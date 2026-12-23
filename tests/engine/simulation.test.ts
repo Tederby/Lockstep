@@ -429,4 +429,107 @@ describe('Lockstep v2 Multi-Step Roaming Simulation Engine (Tick-0 Kill & 1-Step
     expect(abandoned.anomalies[0]!.suspectNames).toContain('Bima');
     expect(abandoned.anomalies[0]!.suspectNames.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('deduplicates explicit sightings per player, suppresses redundant implicit clues for explicitly seen subjects, avoids Step-1 hub stagger spam, and deduplicates Devil witnessAlerts', () => {
+    // Reproduces exact live playtest scenario:
+    // Ted walks Klinik -> f1_nw_corridor -> R. Mandi (arrives t=2 while maxTick is longer due to longWalker)
+    // jozu is already in R. Mandi (STAY); Bima crosses f1_nw_corridor at t=1.
+    const res = simulateRoamingStep({
+      cycle: 4,
+      step: 2,
+      map,
+      players: {
+        ted: makePlayer('ted', 'Ted', 'civilian', 'f1_infirmary'),
+        jozu: makePlayer('jozu', 'jozu', 'civilian', 'f1_shower'),
+        bima: makePlayer('bima', 'Bot Bima', 'civilian', 'f1_lounge'),
+        longWalker: makePlayer('longWalker', 'Far', 'devil', 'b1f_incinerator')
+      },
+      playerOrder: ['ted', 'jozu', 'bima', 'longWalker'],
+      intents: {
+        ted: { playerId: 'ted', destinationRoomId: 'f1_shower' },
+        jozu: { playerId: 'jozu', destinationRoomId: 'STAY' },
+        bima: { playerId: 'bima', destinationRoomId: 'f1_storage' },
+        longWalker: { playerId: 'longWalker', destinationRoomId: 'f2_recreation' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(42)
+    });
+
+    const tedSightings = res.goodIntelByPlayer['ted']!.sightings;
+    // jozu must appear ONCE (final_room in f1_shower), NOT twice (same_node + final_room)
+    const jozuExplicit = tedSightings.filter(
+      (s) => s.clueTier === 'explicit' && s.otherPlayerId === 'jozu'
+    );
+    expect(jozuExplicit).toHaveLength(1);
+    expect(jozuExplicit[0]?.source).toBe('final_room');
+    expect(jozuExplicit[0]?.nodeId).toBe('f1_shower');
+
+    // No redundant door_sight silhouette on f1_shower for jozu since Ted saw jozu explicitly in f1_shower
+    const showerImplicit = tedSightings.filter(
+      (s) => s.clueTier !== 'explicit' && s.nodeId === 'f1_shower'
+    );
+    expect(showerImplicit).toHaveLength(0);
+
+    // Every explicit sighting has a unique otherPlayerId, and every implicit room appears at most once
+    const explicitIds = tedSightings
+      .filter((s) => s.clueTier === 'explicit' && s.otherPlayerId)
+      .map((s) => s.otherPlayerId!);
+    expect(new Set(explicitIds).size).toBe(explicitIds.length);
+    const implicitRooms = tedSightings
+      .filter((s) => s.clueTier !== 'explicit' && s.nodeId)
+      .map((s) => s.nodeId!);
+    expect(new Set(implicitRooms).size).toBe(implicitRooms.length);
+
+    // Step-1 hub departure stagger must NOT produce bogus door_sight of waiting players in f1_courtroom
+    const step1Stagger = simulateRoamingStep({
+      cycle: 1,
+      step: 1,
+      map,
+      players: {
+        p1: makePlayer('p1', 'A', 'civilian', 'f1_courtroom'),
+        p2: makePlayer('p2', 'B', 'civilian', 'f1_courtroom'),
+        p3: makePlayer('p3', 'C', 'civilian', 'f1_courtroom'),
+        d1: makePlayer('d1', 'D', 'devil', 'f1_courtroom')
+      },
+      playerOrder: ['p1', 'p2', 'p3', 'd1'],
+      intents: {
+        p1: { playerId: 'p1', destinationRoomId: 'f1_lounge' },
+        p2: { playerId: 'p2', destinationRoomId: 'f1_dining_hall' },
+        p3: { playerId: 'p3', destinationRoomId: 'f2_library' },
+        d1: { playerId: 'd1', destinationRoomId: 'f1_entrance_hall' }
+      },
+      cycleTasks: {},
+      corpses: [],
+      cycleKillUsed: false,
+      devilStalkBlockedNextStep: false,
+      incineratorUsedThisCycle: false,
+      devilStepHistory: [],
+      lastVoteByVoter: {},
+      previousStepTraffic: {},
+      previousStepSoloRooms: [],
+      activeBlackoutNodeIds: [],
+      rng: createSeededRng(11)
+    });
+    for (const pid of ['p1', 'p2', 'p3']) {
+      const hubDoorSight = step1Stagger.goodIntelByPlayer[pid]!.sightings.filter(
+        (s) => s.nodeId === 'f1_courtroom' && s.clueTier !== 'explicit'
+      );
+      expect(hubDoorSight).toHaveLength(0);
+    }
+
+    // Devil witnessAlerts must be deduplicated per witnessPlayerId directly in engine intel
+    const devilWitnessIds = step1Stagger.devilIntelByPlayer['d1']!.witnessAlerts.map(
+      (w) => w.witnessPlayerId
+    );
+    expect(new Set(devilWitnessIds).size).toBe(devilWitnessIds.length);
+  });
 });

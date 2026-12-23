@@ -1,5 +1,15 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Explicit & Implicit Clue Deduplication, Hub Stagger Guard & Canvas Polish
+- **Encounter & Directional Clue Engine Fixes (`src/engine/simulation.ts`, `src/engine/intel.ts`):**
+  - Fixed duplicate explicit encounters (`same_node` + `final_room`) when two players met in their shared `endRoomId` before `maxTick` (and suppressed spurious mid-loop `f1_courtroom` arrivals during Forced Return).
+  - Enforced strict per-player explicit sighting deduplication (`final_room > same_node > edge_swap`), suppressed redundant implicit `door_sight`/`wall_audio` clues for subjects already seen explicitly in that room, consolidated implicit clues to at most 1 per room (`implicit_count` supersedes `implicit_presence`), excluded Step-1 hub departure-staggered players from `f1_courtroom` doorway/wall clues, and deduplicated Devil `witnessAlerts` per `witnessPlayerId` directly inside `synthesizeStepIntel()`.
+- **Copy & Visual Micro-Polish (`src/engine/tasks.ts`, `src/renderer/eventCards.ts`, `src/config/map.json`):**
+  - Stripped raw markdown (`**`/`*`/`` ` ``) on `renderPersonalEventCard` canvas text, updated stale `Buru Target` task reward copy to `Buntuti`, and nudged `Klinik` `labelOffset` to `[-38, -20]` away from the `Mulai` marker.
+- **Verification & Tests (`tests/engine/simulation.test.ts`):**
+  - Added regression test reproducing the live `Klinik -> R. Mandi` duplicate-encounter scenario, implicit overlap suppression, Step-1 hub stagger filtering, and Devil witness deduplication.
+  - `npm run typecheck`, `npm run build`, `npm test` (**12 suites, 54/54 passing**), `npm run test:render`, and `npm run test:balance` all passing.
+
 ## 2026-12-23 — General-Purpose Personal Event Card (Embed #2) & Fresh-Only Corpse Emergency Return
 - **Fresh-Only Corpse Discovery Alarm (`src/engine/types.ts`, `src/engine/simulation.ts`, `src/engine/gameState.ts`, `src/discord/`):**
   - Added `triggersEmergencyMeeting` (`corpse.killedCycle === cycle`) on `CorpseDiscoveryEvent`, `cycleDiscoveredCorpses` on `GameState`, and pure helper `hasFreshCorpseDiscoveryTrigger()`.

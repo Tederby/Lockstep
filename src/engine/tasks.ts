@@ -177,9 +177,9 @@ export function resolveStepTaskCompletions(input: ResolveStepTasksInput): Resolv
         if (devilCurrentRooms.length > 0) {
           const sampleRoom = rng.pick(devilCurrentRooms);
           const floor = nodeMap.get(sampleRoom)?.floor ?? '1F';
-          rewardClue = `Sinyal keamanan aktif! Mode **Buru Target** Devil diblokir untuk langkah berikutnya, dan getaran terdeteksi di **Lantai ${floor}**.`;
+          rewardClue = `Sinyal keamanan aktif! Mode **Buntuti** Devil diblokir untuk langkah berikutnya, dan getaran terdeteksi di **Lantai ${floor}**.`;
         } else {
-          rewardClue = 'Sinyal keamanan aktif! Mode **Buru Target** Devil diblokir untuk langkah berikutnya.';
+          rewardClue = 'Sinyal keamanan aktif! Mode **Buntuti** Devil diblokir untuk langkah berikutnya.';
         }
       }
     } else {

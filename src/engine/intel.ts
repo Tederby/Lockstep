@@ -136,8 +136,45 @@ export function synthesizeStepIntel(input: SynthesizeStepIntelInput): Synthesize
   const taskCompByPlayer = new Map(taskCompletions.map((t) => [t.playerId, t]));
   const tkpByPlayer = new Map(tkpRevisits.map((r) => [r.playerId, r]));
 
+  const encounterSourceRank = (kind: Encounter['kind']): number =>
+    kind === 'final_room' ? 3 : kind === 'same_node' ? 2 : 1;
+
+  const witnessTierRank = (tier: WitnessAlert['clueTier']): number =>
+    tier === 'explicit' ? 3 : tier === 'implicit_count' ? 2 : 1;
+
+  const witnessSourceRank = (source: WitnessAlert['source']): number =>
+    source === 'final_room'
+      ? 5
+      : source === 'same_node'
+        ? 4
+        : source === 'edge_swap'
+          ? 3
+          : source === 'door_sight'
+            ? 2
+            : 1;
+
   const buildPersonalSightings = (playerId: string): PersonalSighting[] => {
-    const list: PersonalSighting[] = [];
+    const explicitByOther = new Map<string, PersonalSighting>();
+    const explicitSubjectsByRoom = new Map<string, Set<string>>();
+    const implicitByRoom = new Map<string, PersonalSighting>();
+    const ownEndRoom = pathsByPlayer[playerId]?.endRoomId;
+
+    const upsertImplicitRoom = (roomKey: string, candidate: PersonalSighting) => {
+      const existing = implicitByRoom.get(roomKey);
+      if (!existing) {
+        implicitByRoom.set(roomKey, candidate);
+        return;
+      }
+      const existingIsCount = existing.clueTier === 'implicit_count';
+      const candidateIsCount = candidate.clueTier === 'implicit_count';
+      if (candidateIsCount && !existingIsCount) {
+        implicitByRoom.set(roomKey, candidate);
+      } else if (candidateIsCount && existingIsCount) {
+        if ((candidate.count ?? 1) > (existing.count ?? 1)) {
+          implicitByRoom.set(roomKey, candidate);
+        }
+      }
+    };
 
     for (const enc of encounters) {
       if (enc.playerAId !== playerId && enc.playerBId !== playerId) continue;
@@ -145,36 +182,88 @@ export function synthesizeStepIntel(input: SynthesizeStepIntelInput): Synthesize
       const otherPlayer = players[otherId];
       const obscured = enc.obscuredByBlackout;
 
-      list.push({
+      if (obscured) {
+        const roomKey = enc.nodeId ?? (enc.edge ? `${enc.edge[0]}::${enc.edge[1]}` : enc.id);
+        upsertImplicitRoom(roomKey, {
+          encounterId: enc.id,
+          tick: enc.tick,
+          clueTier: 'implicit_presence',
+          source: enc.kind,
+          otherPlayerId: undefined,
+          otherDisplayName: unknownSilhouetteLabel,
+          count: undefined,
+          nodeId: enc.nodeId,
+          edge: enc.edge,
+          obscuredByBlackout: true
+        });
+        continue;
+      }
+
+      if (enc.nodeId) {
+        let set = explicitSubjectsByRoom.get(enc.nodeId);
+        if (!set) {
+          set = new Set<string>();
+          explicitSubjectsByRoom.set(enc.nodeId, set);
+        }
+        set.add(otherId);
+      }
+
+      const candidate: PersonalSighting = {
         encounterId: enc.id,
         tick: enc.tick,
-        clueTier: obscured ? 'implicit_presence' : 'explicit',
+        clueTier: 'explicit',
         source: enc.kind,
-        otherPlayerId: obscured ? undefined : otherId,
-        otherDisplayName: obscured
-          ? unknownSilhouetteLabel
-          : (otherPlayer?.displayName ?? otherId),
-        count: obscured ? undefined : 1,
+        otherPlayerId: otherId,
+        otherDisplayName: otherPlayer?.displayName ?? otherId,
+        count: 1,
         nodeId: enc.nodeId,
         edge: enc.edge,
-        obscuredByBlackout: obscured
-      });
+        obscuredByBlackout: false
+      };
+
+      const prev = explicitByOther.get(otherId);
+      if (!prev) {
+        explicitByOther.set(otherId, candidate);
+      } else {
+        const prevRank = encounterSourceRank(prev.source as Encounter['kind']);
+        const nextRank = encounterSourceRank(enc.kind);
+        if (nextRank > prevRank || (nextRank === prevRank && candidate.tick > prev.tick)) {
+          explicitByOther.set(otherId, candidate);
+        }
+      }
     }
 
     for (const clue of directionalClues) {
       if (clue.observerId !== playerId) continue;
-      list.push({
+      const seenExplicitInRoom = explicitSubjectsByRoom.get(clue.roomId);
+      const remainingSubjects = clue.subjectPlayerIds.filter((subId) => {
+        if (seenExplicitInRoom?.has(subId)) return false;
+        // If this room is the observer's own final room and not obscured, anyone explicitly seen there is already known
+        if (clue.roomId === ownEndRoom && !clue.obscuredByBlackout && explicitByOther.has(subId)) {
+          return false;
+        }
+        return true;
+      });
+      if (remainingSubjects.length === 0) continue;
+
+      const tier = clue.obscuredByBlackout ? 'implicit_presence' : clue.clueTier;
+      upsertImplicitRoom(clue.roomId, {
         encounterId: clue.id,
         tick: clue.tick,
-        clueTier: clue.clueTier,
+        clueTier: tier,
         source: clue.source,
         otherPlayerId: undefined,
         otherDisplayName: unknownSilhouetteLabel,
-        count: clue.clueTier === 'implicit_count' ? clue.count : undefined,
+        count: tier === 'implicit_count' ? remainingSubjects.length : undefined,
         nodeId: clue.roomId,
         obscuredByBlackout: clue.obscuredByBlackout
       });
     }
+
+    const list: PersonalSighting[] = [
+      ...explicitByOther.values(),
+      ...implicitByRoom.values()
+    ];
 
     return list.sort((a, b) => a.tick - b.tick || a.encounterId.localeCompare(b.encounterId));
   };
@@ -296,7 +385,27 @@ export function synthesizeStepIntel(input: SynthesizeStepIntelInput): Synthesize
         });
       }
 
-      witnessAlerts.sort(
+      // Deduplicate witness alerts per witnessPlayerId keeping highest-severity tier & source
+      const dedupedWitnessByPlayer = new Map<string, WitnessAlert>();
+      for (const alert of witnessAlerts) {
+        const prev = dedupedWitnessByPlayer.get(alert.witnessPlayerId);
+        if (!prev) {
+          dedupedWitnessByPlayer.set(alert.witnessPlayerId, alert);
+          continue;
+        }
+        const prevTier = witnessTierRank(prev.clueTier);
+        const nextTier = witnessTierRank(alert.clueTier);
+        const prevSrc = witnessSourceRank(prev.source);
+        const nextSrc = witnessSourceRank(alert.source);
+        if (
+          nextTier > prevTier ||
+          (nextTier === prevTier && (nextSrc > prevSrc || (nextSrc === prevSrc && alert.tick > prev.tick)))
+        ) {
+          dedupedWitnessByPlayer.set(alert.witnessPlayerId, alert);
+        }
+      }
+
+      const finalWitnessAlerts = [...dedupedWitnessByPlayer.values()].sort(
         (a, b) => a.tick - b.tick || a.witnessPlayerId.localeCompare(b.witnessPlayerId)
       );
 
@@ -320,7 +429,7 @@ export function synthesizeStepIntel(input: SynthesizeStepIntelInput): Synthesize
         path,
         sightings,
         teammates,
-        witnessAlerts,
+        witnessAlerts: finalWitnessAlerts,
         safeAlibiZones,
         highRiskTaskRoomIds,
         previousStepSoloRooms: [...previousStepSoloRooms].sort(),

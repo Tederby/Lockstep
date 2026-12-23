@@ -33,10 +33,10 @@
 ## 3. Verified Checks & Test Suites
 - **TypeScript Check (`npm run typecheck`):** Passing (`tsc --noEmit`, 0 errors).
 - **Build (`npm run build`):** Passing (`tsc` compiles cleanly to `dist/`).
-- **Unit & Integration Tests (`npm test` — Vitest):** 12 test files, **53/53 passing**:
+- **Unit & Integration Tests (`npm test` — Vitest):** 12 test files, **54/54 passing**:
   - `tests/engine/botAi.test.ts` (4 tests)
   - `tests/engine/graph.test.ts` (4 tests)
-  - `tests/engine/simulation.test.ts` (5 tests)
+  - `tests/engine/simulation.test.ts` (6 tests)
   - `tests/engine/gameState.test.ts` (5 tests)
   - `tests/engine/stepAdvisor.test.ts` (4 tests)
   - `tests/renderer/mapRenderer.test.ts` (1 test)
@@ -47,18 +47,18 @@
   - `tests/discord/gameController.test.ts` (6 tests)
   - `tests/discord/interactions.test.ts` (14 tests)
 - **Visual Render Harness (`npm run test:render`):** Passing and visually inspected via `read_file` across standard outputs + 9 multi-scenario stress renders (Diegetic Gothic quality, tight PFP+name coupling, overlapping implicit silhouettes, teardrop `Akhir`/`Diam` pins, Step-0 `R. Sidang` roster, clean exterior & corridor paths, well under `450 KB` map / `100 KB` card budgets):
-  - `public.webp`: `77.7 KB`
-  - `good_player.webp`: `83.7 KB`
+  - `public.webp`: `77.8 KB`
+  - `good_player.webp`: `83.1 KB`
   - `devil_cheatsheet.webp`: `87.0 KB`
-  - `spectator_godview.webp`: `90.0 KB`
+  - `spectator_godview.webp`: `90.1 KB`
   - `event_briefing.webp`: `20.7 KB`
   - `event_corpse.webp`: `19.8 KB`
   - `event_verdict.webp`: `18.1 KB`
   - `event_personal.webp`: `19.2 KB`
 - **Monte Carlo Balance Telemetry (`npm run test:balance`, 500 cycles × 3+1 steps/cohort):**
-  - 6 players (1 Devil): `1.67` Explicit/Step (`4.55`/Cycle), `1.47` Door-Count/Cycle, `2.28` Wall-Audio/Cycle, `79.3%` Killer Seen (Kill-Step), `86.0%` Kill Success, `15.69 / 24` Safe Alibi/Step.
-  - 8 players (2 Devil): `2.47` Explicit/Step (`6.71`/Cycle), `1.78` Door-Count/Cycle, `2.70` Wall-Audio/Cycle, `83.1%` Killer Seen (Kill-Step), `97.0%` Kill Success, `14.32 / 24` Safe Alibi/Step.
-  - 10 players (2 Devil): `3.21` Explicit/Step (`8.96`/Cycle), `2.11` Door-Count/Cycle, `3.14` Wall-Audio/Cycle, `85.3%` Killer Seen (Kill-Step), `97.8%` Kill Success, `12.84 / 24` Safe Alibi/Step.
+  - 6 players (1 Devil): `1.47` Explicit/Step (`4.00`/Cycle), `0.74` Door-Count/Cycle, `2.09` Wall-Audio/Cycle, `71.2%` Killer Seen (Kill-Step), `88.8%` Kill Success, `16.40 / 24` Safe Alibi/Step.
+  - 8 players (2 Devil): `2.24` Explicit/Step (`6.08`/Cycle), `0.93` Door-Count/Cycle, `2.47` Wall-Audio/Cycle, `79.5%` Killer Seen (Kill-Step), `97.6%` Kill Success, `15.01 / 24` Safe Alibi/Step.
+  - 10 players (2 Devil): `2.96` Explicit/Step (`8.25`/Cycle), `1.26` Door-Count/Cycle, `2.81` Wall-Audio/Cycle, `87.4%` Killer Seen (Kill-Step), `98.2%` Kill Success, `13.69 / 24` Safe Alibi/Step.
 
 ## 4. Active Engineering Invariants
 - `src/engine/` imports zero Discord, canvas, filesystem, or environment dependencies.

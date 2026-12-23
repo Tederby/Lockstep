@@ -469,24 +469,33 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
           currA === map.hubNodeId &&
           t <= Math.max(staggerByPlayer[idA] ?? 0, staggerByPlayer[idB] ?? 0) &&
           (pathA.endRoomId !== map.hubNodeId || pathB.endRoomId !== map.hubNodeId);
+        const isSharedFinalRoom =
+          currA === currB &&
+          currA === pathA.endRoomId &&
+          pathA.endRoomId === pathB.endRoomId;
 
         if (currA === currB && !bothStationaryAtStart && !isHubDepartureWait) {
           if (!wasSameLastTick) {
-            const obscured = blackoutSet.has(currA);
-            encSeq += 1;
-            encounters.push({
-              id: `enc_${cycle}_${step}_${encSeq}`,
-              tick: t,
-              kind: t === maxTick ? 'final_room' : 'same_node',
-              playerAId: idA,
-              playerBId: idB,
-              nodeId: currA,
-              obscuredByBlackout: obscured
-            });
-            if (t === maxTick) sawAtFinalRoomTick = true;
-          } else if (t === maxTick) {
+            const isMeetingHubReturn = isForcedReturn && currA === map.hubNodeId && isSharedFinalRoom;
+            if (!isMeetingHubReturn) {
+              const obscured = blackoutSet.has(currA);
+              encSeq += 1;
+              encounters.push({
+                id: `enc_${cycle}_${step}_${encSeq}`,
+                tick: t,
+                kind: isSharedFinalRoom || t === maxTick ? 'final_room' : 'same_node',
+                playerAId: idA,
+                playerBId: idB,
+                nodeId: currA,
+                obscuredByBlackout: obscured
+              });
+            }
+            if (isSharedFinalRoom || t === maxTick) sawAtFinalRoomTick = true;
+          } else if (isSharedFinalRoom || t === maxTick) {
             sawAtFinalRoomTick = true;
           }
+          wasSameLastTick = true;
+        } else if (currA === currB && bothStationaryAtStart && isSharedFinalRoom && sawAtFinalRoomTick) {
           wasSameLastTick = true;
         } else {
           wasSameLastTick = false;
@@ -517,6 +526,13 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
   const directionalClues: DirectionalClue[] = [];
   let clueSeq = 0;
 
+  const isHubStaggerWaiting = (subId: string, roomId: string, t: number): boolean =>
+    !isForcedReturn &&
+    step === 1 &&
+    roomId === map.hubNodeId &&
+    t <= (staggerByPlayer[subId] ?? 0) &&
+    endRoomByPlayer[subId] !== map.hubNodeId;
+
   for (const observerId of survivingAliveOrder) {
     const obsPath = pathsByPlayer[observerId]!;
     const seenDoorKey = new Set<string>();
@@ -534,6 +550,7 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
         const occupants: string[] = [];
         for (const subId of survivingAliveOrder) {
           if (subId === observerId) continue;
+          if (isHubStaggerWaiting(subId, targetRoomId, t)) continue;
           if (pathsByPlayer[subId]!.positions[t] === targetRoomId) {
             occupants.push(subId);
           }
@@ -568,6 +585,7 @@ export function simulateRoamingStep(input: SimulateRoamingStepInput): StepSimula
           const occupants: string[] = [];
           for (const subId of survivingAliveOrder) {
             if (subId === observerId) continue;
+            if (isHubStaggerWaiting(subId, adjRoomId, t)) continue;
             if (pathsByPlayer[subId]!.positions[t] === adjRoomId) {
               occupants.push(subId);
             }

@@ -444,6 +444,10 @@ export interface PersonalEventCardSpec {
   accent?: 'crimson' | 'brass' | 'verdigris' | 'sepia';
 }
 
+function stripCanvasMarkdown(text: string): string {
+  return text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/\*(.+?)\*/g, '$1').replace(/`(.+?)`/g, '$1');
+}
+
 function wrapCardParagraphs(
   ctx: SKRSContext2D,
   paragraphs: readonly string[],
@@ -451,7 +455,8 @@ function wrapCardParagraphs(
   maxLines = 4
 ): string[] {
   const result: string[] = [];
-  for (const para of paragraphs) {
+  for (const rawPara of paragraphs) {
+    const para = stripCanvasMarkdown(rawPara);
     const words = para.trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) continue;
     let line = '';
