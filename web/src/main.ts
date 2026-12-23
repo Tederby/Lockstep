@@ -49,10 +49,11 @@ function createSessionAdapter(): ClientSessionAdapter {
   const params = new URLSearchParams(window.location.search);
   const forceMock = params.get('mock') === '1';
   const token = params.get('t')?.trim() ?? '';
+  const apiUrl = params.get('api')?.trim() || undefined;
   if (forceMock || !token) {
     return new MockSessionAdapter();
   }
-  return new WebSocketSessionAdapter(token);
+  return new WebSocketSessionAdapter(token, apiUrl);
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -158,7 +159,8 @@ async function bootstrap(): Promise<void> {
     catalog.gimmicks,
     floorImgEl,
     mapSvgEl,
-    (roomId) => selectRoom(roomId)
+    (roomId) => selectRoom(roomId),
+    adapter.assetBaseUrl
   );
 
   function showBanner(msg: string, autoHideMs?: number): void {

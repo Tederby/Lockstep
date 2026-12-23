@@ -42,12 +42,64 @@ export interface LockstepWebServerOptions {
   heartbeatIntervalMs?: number;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, body: unknown, cacheControl = 'no-store'): void {
+function resolveAllowedOrigin(origin: string | undefined): string | null {
+  if (!origin) return null;
+  const rawList = process.env['ALLOWED_ORIGINS']?.trim();
+  if (rawList) {
+    const allowed = rawList.split(',').map((s) => s.trim()).filter(Boolean);
+    if (allowed.includes('*')) return '*';
+    if (allowed.includes(origin)) return origin;
+    return null;
+  }
+
+  // Default policy: allow configured WEB_FRONTEND_URL, Vercel deployments, and localhost dev origins.
+  const frontendUrl = process.env['WEB_FRONTEND_URL']?.trim();
+  if (frontendUrl) {
+    try {
+      if (new URL(frontendUrl).origin === origin) return origin;
+    } catch {
+      // ignore invalid env
+    }
+  }
+  try {
+    const parsed = new URL(origin);
+    if (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname.endsWith('.vercel.app')
+    ) {
+      return origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function buildCorsHeaders(req: IncomingMessage): Record<string, string> {
+  const allowed = resolveAllowedOrigin(req.headers.origin);
+  if (!allowed) return {};
+  return {
+    'Access-Control-Allow-Origin': allowed,
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    Vary: 'Origin'
+  };
+}
+
+function sendJson(
+  req: IncomingMessage,
+  res: ServerResponse,
+  statusCode: number,
+  body: unknown,
+  cacheControl = 'no-store'
+): void {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': cacheControl,
-    'Content-Length': Buffer.byteLength(payload)
+    'Content-Length': Buffer.byteLength(payload),
+    ...buildCorsHeaders(req)
   });
   res.end(payload);
 }
@@ -63,7 +115,12 @@ function safeResolveSubpath(baseDir: string, urlPath: string): string | null {
   return candidate;
 }
 
-function serveStaticFile(res: ServerResponse, filePath: string, cacheControl: string): boolean {
+function serveStaticFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  filePath: string,
+  cacheControl: string
+): boolean {
   if (!existsSync(filePath)) return false;
   let stats;
   try {
@@ -79,7 +136,8 @@ function serveStaticFile(res: ServerResponse, filePath: string, cacheControl: st
   res.writeHead(200, {
     'Content-Type': contentType,
     'Cache-Control': cacheControl,
-    'Content-Length': buf.length
+    'Content-Length': buf.length,
+    ...buildCorsHeaders(req)
   });
   res.end(buf);
   return true;
@@ -186,8 +244,13 @@ export class LockstepWebServer {
 
   private handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
     const method = req.method ?? 'GET';
+    if (method === 'OPTIONS') {
+      res.writeHead(204, buildCorsHeaders(req));
+      res.end();
+      return;
+    }
     if (method !== 'GET' && method !== 'HEAD') {
-      sendJson(res, 405, { error: 'Method Not Allowed' });
+      sendJson(req, res, 405, { error: 'Method Not Allowed' });
       return;
     }
 
@@ -195,12 +258,13 @@ export class LockstepWebServer {
     const urlPath = rawUrl.split('?')[0] ?? '/';
 
     if (urlPath === '/api/health') {
-      sendJson(res, 200, { ok: true, clients: this.allSockets.size });
+      sendJson(req, res, 200, { ok: true, clients: this.allSockets.size });
       return;
     }
 
     if (urlPath === '/api/map') {
       sendJson(
+        req,
         res,
         200,
         {
@@ -215,10 +279,10 @@ export class LockstepWebServer {
     if (urlPath.startsWith('/assets/maps/')) {
       const rel = urlPath.slice('/assets/maps/'.length);
       const target = safeResolveSubpath(this.assetsMapsDir, rel);
-      if (target && serveStaticFile(res, target, 'public, max-age=86400')) {
+      if (target && serveStaticFile(req, res, target, 'public, max-age=86400')) {
         return;
       }
-      sendJson(res, 404, { error: 'Map asset not found' });
+      sendJson(req, res, 404, { error: 'Map asset not found' });
       return;
     }
 
@@ -230,6 +294,7 @@ export class LockstepWebServer {
       if (
         target &&
         serveStaticFile(
+          req,
           res,
           target,
           isHashedAsset ? 'public, max-age=31536000, immutable' : 'no-cache'
@@ -241,7 +306,7 @@ export class LockstepWebServer {
       // SPA fallback to web/dist/index.html for non-API/non-asset paths
       if (!urlPath.startsWith('/api/') && !urlPath.startsWith('/assets/')) {
         const indexHtml = resolve(this.webDistDir, 'index.html');
-        if (serveStaticFile(res, indexHtml, 'no-cache')) {
+        if (serveStaticFile(req, res, indexHtml, 'no-cache')) {
           return;
         }
       }
@@ -276,6 +341,11 @@ export class LockstepWebServer {
     const record = this.controller.tokenStore.validate(token);
     if (!record) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (!this.controller.isWebCompanionActive(record.guildId)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
     }

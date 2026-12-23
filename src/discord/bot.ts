@@ -23,6 +23,7 @@ export interface BotEnvConfig {
   token: string;
   clientId: string;
   guildId?: string;
+  webServerEnabled?: boolean;
 }
 
 export async function registerSlashCommands(cfg: BotEnvConfig): Promise<void> {
@@ -74,7 +75,9 @@ export function createLockstepBot(cfg: BotEnvConfig): {
   const voice = new VoiceManager();
   const sound = new VoiceSoundManager();
   const threads = new PrivateThreadManager();
-  const controller = new GameController(store, dashboard, voice, threads, sound);
+  const controller = new GameController(store, dashboard, voice, threads, sound, undefined, {
+    webServerEnabled: cfg.webServerEnabled
+  });
 
   controller.onGameOver((guildId, result) => {
     console.log(

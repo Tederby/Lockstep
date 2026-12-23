@@ -5,12 +5,31 @@ import type {
 } from '../types/protocol';
 import type { ClientSessionAdapter, SessionAdapterEvents } from './sessionAdapter';
 
+function resolveApiBaseUrl(explicitApiUrl?: string): string {
+  const candidate =
+    explicitApiUrl?.trim() ||
+    import.meta.env.VITE_API_URL?.trim() ||
+    window.location.origin;
+  try {
+    const parsed = new URL(candidate, window.location.origin);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+  } catch {
+    // fallback to same-origin
+  }
+  return window.location.origin;
+}
+
 /**
- * Live WebSocket session adapter authenticating via `?t=<token>` against the
- * self-hosted Lockstep backend (same-origin over localhost or Cloudflare Tunnel).
+ * Live WebSocket session adapter authenticating via `?t=<token>` against either
+ * a same-origin local server or a cross-origin Cloudflare Tunnel backend (`?api=<url>` / `VITE_API_URL`)
+ * when the frontend is hosted on Vercel.
  */
 export class WebSocketSessionAdapter implements ClientSessionAdapter {
   public readonly mode = 'live' as const;
+  public readonly assetBaseUrl: string;
+  private readonly apiBaseUrl: string;
   private ws: WebSocket | null = null;
   private events: SessionAdapterEvents | null = null;
   private pingTimer: number | null = null;
@@ -18,10 +37,15 @@ export class WebSocketSessionAdapter implements ClientSessionAdapter {
   private closedManually = false;
   private reconnectAttempt = 0;
 
-  constructor(private readonly token: string) {}
+  constructor(private readonly token: string, explicitApiUrl?: string) {
+    this.apiBaseUrl = resolveApiBaseUrl(explicitApiUrl);
+    // Floorplans are bundled into Vercel `dist/assets/maps/` as well; use relative `.` when hosted on Vercel CDN
+    // or fallback cleanly to same-origin/backend.
+    this.assetBaseUrl = '.';
+  }
 
   public async loadMapCatalog(): Promise<MapCatalogResponse> {
-    const res = await fetch('./api/map', { cache: 'no-store' });
+    const res = await fetch(`${this.apiBaseUrl}/api/map`, { cache: 'no-store' });
     if (!res.ok) {
       throw new Error(`Gagal memuat denah (/api/map): HTTP ${res.status}`);
     }
@@ -38,8 +62,9 @@ export class WebSocketSessionAdapter implements ClientSessionAdapter {
     if (!this.events) return;
     this.cleanupTimers();
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws?t=${encodeURIComponent(this.token)}`;
+    const parsedApi = new URL(this.apiBaseUrl);
+    const proto = parsedApi.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${parsedApi.host}/ws?t=${encodeURIComponent(this.token)}`;
     this.events.onStatus(this.reconnectAttempt === 0 ? 'connecting' : 'reconnecting');
 
     const socket = new WebSocket(wsUrl);

@@ -91,6 +91,7 @@ export interface GameConfig {
   spectatorMapMode: SpectatorMapMode;
   voiceSfxEnabled: boolean;
   stepAdvisorEnabled: boolean;
+  webCompanionEnabled: boolean;
   minPlayers: number;
   maxPlayers: number;
   seed?: number;

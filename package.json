@@ -6,8 +6,12 @@
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "dev:bot": "tsx watch src/index.ts --bot-only",
     "start": "node dist/index.js",
+    "start:bot": "node dist/index.js --bot-only",
+    "start:pwa": "node dist/index.js --pwa",
     "build": "tsc && npm run web:build",
+    "build:bot": "tsc",
     "typecheck": "tsc --noEmit",
     "web:dev": "npm --prefix web run dev",
     "web:build": "npm --prefix web run build",

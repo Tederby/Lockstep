@@ -74,8 +74,9 @@ export const CUSTOM_IDS = {
   // Day / Vote controls
   VOTE_PANEL: 'ls:vote_panel',
   VOTE_SELECT: 'ls:vote_select',
-  // Hybrid Web Companion board launcher
-  OPEN_WEB_BOARD: 'ls:open_web_board'
+  // Hybrid Web Companion board launcher & Lobby toggle
+  OPEN_WEB_BOARD: 'ls:open_web_board',
+  TOGGLE_WEB_COMPANION: 'ls:toggle_web'
 } as const;
 
 export interface DashboardRenderPayload {
@@ -87,6 +88,7 @@ export interface DashboardRenderPayload {
   muteFailures?: string[];
   disconnectedPlayerIds?: ReadonlySet<string>;
   devTest?: DevTestSettings;
+  webServerEnabled?: boolean;
 }
 
 /**
@@ -121,8 +123,10 @@ export class DashboardManager {
       voiceChannelId,
       muteFailures = [],
       disconnectedPlayerIds = new Set<string>(),
-      devTest
+      devTest,
+      webServerEnabled = true
     } = payload;
+    const webActive = webServerEnabled && state.config.webCompanionEnabled;
 
     const theme = getTheme(state.config.themeId);
     const nodeMap = getNodeMap(map);
@@ -142,8 +146,9 @@ export class DashboardManager {
         .setStyle(ButtonStyle.Primary);
 
     const buildDevTestControlRow = (includeWebBoard = false): ActionRowBuilder<ButtonBuilder> | null => {
+      const showWeb = includeWebBoard && webActive;
       if (!devTest?.enabled) {
-        if (!includeWebBoard) return null;
+        if (!showWeb) return null;
         return new ActionRowBuilder<ButtonBuilder>().addComponents(buildWebBoardButton());
       }
       const isAuto = devTest.pacingMode === 'auto';
@@ -157,7 +162,7 @@ export class DashboardManager {
           .setLabel(isAuto ? '⚡ Pacing: Auto' : '⏱️ Pacing: Manual')
           .setStyle(isAuto ? ButtonStyle.Success : ButtonStyle.Secondary)
       );
-      if (includeWebBoard) {
+      if (showWeb) {
         row.addComponents(buildWebBoardButton());
       }
       return row;
@@ -225,6 +230,7 @@ export class DashboardManager {
               `• Durasi Rapat Awal / Voting: **${state.config.briefingDurationSeconds}d / ${state.config.discussionVoteDurationSeconds}d**`,
               `• Rasio Tugas: **${Math.round(state.config.selectiveTaskRatio * 100)}%** (${state.config.highRiskTaskCount} Risiko Tinggi)`,
               `• Peta Pengamat: **${spectatorModeLabel}**`,
+              `• Mode Papan Web (PWA): **${!webServerEnabled ? 'Nonaktif (Mode Bot Saja)' : state.config.webCompanionEnabled ? 'Aktif (PWA + Discord)' : 'Mati (Eksklusif Bot)'}**`,
               `• SFX Voice Channel: **${state.config.voiceSfxEnabled ? 'Aktif' : 'Mati'}**`,
               `• Saran Langkah Taktis: **${state.config.stepAdvisorEnabled ? 'Aktif' : 'Mati'}**`,
               `• Tema: **${theme.title}**`
@@ -253,8 +259,7 @@ export class DashboardManager {
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.TOGGLE_SPECTATOR)
           .setLabel(theme.ui.buttons.toggleSpectator)
-          .setStyle(ButtonStyle.Secondary),
-        buildWebBoardButton()
+          .setStyle(ButtonStyle.Secondary)
       );
 
       const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -281,7 +286,21 @@ export class DashboardManager {
           .setStyle(ButtonStyle.Secondary)
       );
 
-      return { embeds: [embed], components: [row1, row2], files };
+      const lobbyComponents: ActionRowBuilder<ButtonBuilder>[] = [row1, row2];
+      if (webServerEnabled) {
+        const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(CUSTOM_IDS.TOGGLE_WEB_COMPANION)
+            .setLabel(state.config.webCompanionEnabled ? '🌐 Mode PWA: ON' : '🤖 Mode Bot Saja (PWA: OFF)')
+            .setStyle(state.config.webCompanionEnabled ? ButtonStyle.Success : ButtonStyle.Secondary)
+        );
+        if (webActive) {
+          row3.addComponents(buildWebBoardButton());
+        }
+        lobbyComponents.push(row3);
+      }
+
+      return { embeds: [embed], components: lobbyComponents, files };
     }
 
     // 2. GAME_OVER
@@ -592,9 +611,11 @@ export class DashboardManager {
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
           .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
-          .setStyle(ButtonStyle.Secondary),
-        buildWebBoardButton()
+          .setStyle(ButtonStyle.Secondary)
       );
+      if (webActive) {
+        row.addComponents(buildWebBoardButton());
+      }
       const components = [row];
       const devRow = buildDevTestControlRow();
       if (devRow) components.push(devRow);
@@ -694,9 +715,11 @@ export class DashboardManager {
       new ButtonBuilder()
         .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
         .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
-        .setStyle(ButtonStyle.Secondary),
-      buildWebBoardButton()
+        .setStyle(ButtonStyle.Secondary)
     );
+    if (webActive) {
+      row.addComponents(buildWebBoardButton());
+    }
     const components = [row];
     const devRow = buildDevTestControlRow();
     if (devRow) components.push(devRow);

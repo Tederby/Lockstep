@@ -18,6 +18,8 @@ export interface SessionAdapterEvents {
  */
 export interface ClientSessionAdapter {
   readonly mode: 'live' | 'mock';
+  /** Base URL for floorplan map assets ('.' for same-origin/Vercel CDN or backend tunnel origin). */
+  readonly assetBaseUrl: string;
   loadMapCatalog(): Promise<MapCatalogResponse>;
   connect(events: SessionAdapterEvents): Promise<void>;
   disconnect(): void;

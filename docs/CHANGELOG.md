@@ -1,5 +1,19 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Unified `main` Branch: Per-Match Lobby PWA Toggle (Default ON) & Vercel + Cloudflare Tunnel Support
+- **Unified Single Branch (`main`):**
+  - Fast-forward merged `pwa` into `main` and added startup mode switches (`WEB_ENABLED` default `true`, `--bot-only` / `--pwa` CLI flags, plus `dev:bot`, `start:bot`, `start:pwa`, `build:bot` scripts in `package.json`).
+- **Per-Match Lobby PWA Toggle (`src/engine/types.ts`, `src/config/defaults.ts`, `src/discord/dashboardManager.ts`, `src/discord/interactions.ts`, `src/discord/gameController.ts`):**
+  - Added `webCompanionEnabled: true` default in `GameConfig` and Host-gated **`🌐 Mode PWA: ON/OFF`** button (`CUSTOM_IDS.TOGGLE_WEB_COMPANION`) on Lobby Row 3.
+  - Turning PWA OFF for a match immediately revokes active guild tokens, disconnects active guild WS clients, and hides `🌐 Buka Papan Web` across all phases so the match runs purely via Discord `#papan-kontrol`.
+- **Vercel Frontend + Cloudflare Tunnel Backend Support (`src/web/webServer.ts`, `src/discord/guildStore.ts`, `src/discord/setupCommand.ts`, `web/`):**
+  - Added `WEB_FRONTEND_URL` & `ALLOWED_ORIGINS` (`.env.example`), runtime `/lockstep web-url <url> [frontend_url]`, CORS headers + `OPTIONS` preflight + `403` disabled-match WS guard on `LockstepWebServer`.
+  - `🌐 Buka Papan Web` mints ephemeral personal links pointing to the Vercel deployment (`${frontendUrl}/?t=<token>&api=<encodedApiUrl>` when frontend and tunnel differ, or `${frontendUrl}/?t=<token>` same-origin).
+  - Updated `WebSocketSessionAdapter` (`?api=` → `VITE_API_URL` → `window.location.origin`), added `web/vercel.json` + `web/src/vite-env.d.ts`, and bundled `assets/maps/*.png` into `web/dist/assets/maps/` on Vite build for Vercel CDN delivery.
+- **Verification & Tests (`tests/web/webDiscordIntegration.test.ts`):**
+  - Verified Vercel+Tunnel ephemeral link generation, Host-gated Lobby toggle OFF token revocation, and button hiding.
+  - `npm run typecheck`, `npm run build`, and `npm test` (**15 suites, 64/64 passing**).
+
 ## 2026-12-23 — Hybrid Web Companion Boilerplate (`pwa` Branch: `src/web/` + `web/`)
 - **Backend Web Companion Bridge (`src/web/protocol.ts`, `src/web/tokenStore.ts`, `src/web/timelineProjector.ts`, `src/web/webServer.ts`):**
   - Added strongly typed WebSocket protocol (`SESSION_SNAPSHOT`, `PHASE_CHANGED`, `STEP_PLAYBACK_TIMELINE`, `STEP_FINALIZED`, `PONG`, `ERROR`; `SUBMIT_STEP_INTENT`, `CAST_VOTE`, `TOGGLE_BRIEFING_READY`, `PING`).

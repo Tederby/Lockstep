@@ -61,18 +61,24 @@ function createSetup() {
 }
 
 describe('Discord Hybrid Web Companion Integration', () => {
-  it('mints an ephemeral personal token link on OPEN_WEB_BOARD and supports runtime /lockstep web-url', async () => {
+  it('mints an ephemeral personal token link on OPEN_WEB_BOARD and supports runtime /lockstep web-url with Vercel frontend_url', async () => {
     const { controller, store, guild } = createSetup();
     await controller.openOrResetLobby(guild);
 
-    // Host updates URL via /lockstep web-url
+    // Default config has PWA enabled
+    expect(controller.getSession('g1')?.state.config.webCompanionEnabled).toBe(true);
+
+    // Host updates both Tunnel backend URL and Vercel frontend URL via /lockstep web-url
     const cmd = {
       guild,
       user: { id: 'u1', username: 'P1' },
       memberPermissions: null,
       options: {
         getSubcommand: () => 'web-url',
-        getString: () => 'https://demo-lockstep.trycloudflare.com/'
+        getString: (name: string) =>
+          name === 'frontend_url'
+            ? 'https://lockstep.vercel.app/'
+            : 'https://demo-lockstep.trycloudflare.com/'
       },
       deferReply: vi.fn(async () => undefined),
       editReply: vi.fn(async () => undefined)
@@ -80,8 +86,9 @@ describe('Discord Hybrid Web Companion Integration', () => {
 
     await handleLockstepControlCommand(cmd, store, controller);
     expect(controller.getWebPublicUrl('g1')).toBe('https://demo-lockstep.trycloudflare.com');
+    expect(controller.getWebFrontendUrl('g1')).toBe('https://lockstep.vercel.app');
 
-    // Any player clicks 🌐 Buka Papan Web
+    // Any player clicks 🌐 Buka Papan Web -> receives Vercel link with personal token + encoded backend API URL
     const btn = {
       guild,
       customId: CUSTOM_IDS.OPEN_WEB_BOARD,
@@ -92,17 +99,83 @@ describe('Discord Hybrid Web Companion Integration', () => {
     await handleButtonInteraction(btn, controller);
     expect(btn.reply).toHaveBeenCalledWith(
       expect.objectContaining({
-        content: expect.stringContaining('https://demo-lockstep.trycloudflare.com/?t='),
+        content: expect.stringContaining(
+          'https://lockstep.vercel.app/?t='
+        ),
         flags: MessageFlags.Ephemeral
       })
     );
 
     const replyArg = (btn.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as { content: string };
+    expect(replyArg.content).toContain(
+      `&api=${encodeURIComponent('https://demo-lockstep.trycloudflare.com')}`
+    );
     const tokenMatch = replyArg.content.match(/\?t=([A-Za-z0-9_-]+)/);
     expect(tokenMatch?.[1]).toBeTruthy();
     const record = controller.tokenStore.validate(tokenMatch![1]!);
     expect(record?.guildId).toBe('g1');
     expect(record?.userId).toBe('u2');
+  });
+
+  it('allows Host to toggle per-match PWA mode OFF in Lobby, revoking tokens and hiding OPEN_WEB_BOARD', async () => {
+    const { controller, dashboard, guild } = createSetup();
+    await controller.openOrResetLobby(guild);
+
+    const issued = controller.tokenStore.issue('g1', 'u2');
+    expect(controller.tokenStore.validate(issued.token)).not.toBeNull();
+
+    // Non-host cannot toggle
+    const nonHostBtn = {
+      guild,
+      customId: CUSTOM_IDS.TOGGLE_WEB_COMPANION,
+      user: { id: 'u2' },
+      memberPermissions: null,
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(nonHostBtn, controller);
+    expect(controller.isWebCompanionActive('g1')).toBe(true);
+
+    // Host toggles PWA OFF
+    const hostToggle = {
+      guild,
+      customId: CUSTOM_IDS.TOGGLE_WEB_COMPANION,
+      user: { id: 'u1' },
+      memberPermissions: null,
+      deferUpdate: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(hostToggle, controller);
+
+    expect(controller.isWebCompanionActive('g1')).toBe(false);
+    expect(controller.tokenStore.validate(issued.token)).toBeNull();
+
+    // Dashboard hides OPEN_WEB_BOARD across Lobby and Roaming while keeping toggle visible in Lobby
+    const lobbyMsg = dashboard.buildDashboardMessage({
+      state: controller.getSession('g1')!.state,
+      map: controller.map,
+      renderCache: controller.getSession('g1')!.renderCache,
+      voiceChannelId: 'vc1',
+      webServerEnabled: true
+    });
+    const lobbyIds = lobbyMsg.components.flatMap((row) =>
+      row.components.map((c) => ('custom_id' in c.data ? c.data.custom_id : undefined))
+    );
+    expect(lobbyIds).toContain(CUSTOM_IDS.TOGGLE_WEB_COMPANION);
+    expect(lobbyIds).not.toContain(CUSTOM_IDS.OPEN_WEB_BOARD);
+
+    // Clicking stale OPEN_WEB_BOARD returns ephemeral disabled notice
+    const staleOpen = {
+      guild,
+      customId: CUSTOM_IDS.OPEN_WEB_BOARD,
+      user: { id: 'u2' },
+      reply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(staleOpen, controller);
+    expect(staleOpen.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('dimatikan'),
+        flags: MessageFlags.Ephemeral
+      })
+    );
   });
 
   it('keeps Dashboard within Discord 5-row and 5-button limits even with Dev Test enabled during ROAMING_STEP', async () => {

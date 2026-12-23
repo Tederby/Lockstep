@@ -1,14 +1,15 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootAssetsMapsDir = resolve(__dirname, '../assets/maps');
+const outAssetsMapsDir = resolve(__dirname, 'dist/assets/maps');
 
 /**
- * Serves root `assets/maps/*.png` directly during standalone `vite` dev (`?mock=1`)
- * without duplicating floorplan PNGs inside `web/public/`.
+ * Serves root `assets/maps/*.png` during standalone `vite` dev (`?mock=1`)
+ * and copies them into `web/dist/assets/maps/` on production builds (for Vercel CDN).
  */
 function serveRepoMapAssetsPlugin(): Plugin {
   return {
@@ -29,6 +30,16 @@ function serveRepoMapAssetsPlugin(): Plugin {
         }
         next();
       });
+    },
+    closeBundle() {
+      if (!existsSync(rootAssetsMapsDir)) return;
+      mkdirSync(outAssetsMapsDir, { recursive: true });
+      for (const file of ['1f.png', '2f.png', 'b1f.png']) {
+        const src = resolve(rootAssetsMapsDir, file);
+        if (existsSync(src)) {
+          copyFileSync(src, resolve(outAssetsMapsDir, file));
+        }
+      }
     }
   };
 }

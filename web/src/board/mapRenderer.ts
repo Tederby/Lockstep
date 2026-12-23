@@ -17,10 +17,10 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const FLOOR_IMAGE_PATHS: Record<FloorId, string> = {
-  '1F': './assets/maps/1f.png',
-  '2F': './assets/maps/2f.png',
-  B1F: './assets/maps/b1f.png'
+const FLOOR_IMAGE_FILES: Record<FloorId, string> = {
+  '1F': 'assets/maps/1f.png',
+  '2F': 'assets/maps/2f.png',
+  B1F: 'assets/maps/b1f.png'
 };
 
 const GIMMICK_ICONS: Record<string, string> = {
@@ -97,7 +97,8 @@ export class InteractiveMapRenderer {
     gimmicks: readonly RoomGimmickDef[],
     private readonly floorImgEl: HTMLImageElement,
     private readonly svgEl: SVGSVGElement,
-    private readonly onSelectRoom: (roomId: string) => void
+    private readonly onSelectRoom: (roomId: string) => void,
+    private readonly assetBaseUrl = '.'
   ) {
     for (const g of gimmicks) {
       this.gimmickByRoom.set(g.roomId, g);
@@ -113,7 +114,8 @@ export class InteractiveMapRenderer {
 
   public renderStatic(view: BoardRenderState): void {
     const floor = view.activeFloor;
-    const expectedSrc = FLOOR_IMAGE_PATHS[floor];
+    const base = this.assetBaseUrl.replace(/\/+$/, '');
+    const expectedSrc = `${base}/${FLOOR_IMAGE_FILES[floor]}`;
     if (this.floorImgEl.getAttribute('data-floor') !== floor) {
       this.floorImgEl.setAttribute('data-floor', floor);
       this.floorImgEl.src = expectedSrc;

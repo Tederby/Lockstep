@@ -16,6 +16,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   spectatorMapMode: 'dead_only',
   voiceSfxEnabled: true,
   stepAdvisorEnabled: true,
+  webCompanionEnabled: true,
   minPlayers: 4,
   maxPlayers: 10
 };

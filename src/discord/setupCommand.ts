@@ -56,12 +56,18 @@ export function buildSlashCommands() {
     .addSubcommand((sub) =>
       sub
         .setName('web-url')
-        .setDescription('Ubah URL publik Papan Web (mis. link Cloudflare Tunnel) tanpa restart bot.')
+        .setDescription('Ubah URL Tunnel backend & (opsional) URL Vercel PWA tanpa restart bot.')
         .addStringOption((opt) =>
           opt
             .setName('url')
-            .setDescription('URL publik aktif, contoh: https://xxxx.trycloudflare.com')
+            .setDescription('URL backend Cloudflare Tunnel, contoh: https://xxxx.trycloudflare.com')
             .setRequired(true)
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('frontend_url')
+            .setDescription('Opsional: URL deployment Vercel PWA, contoh: https://lockstep.vercel.app')
+            .setRequired(false)
         )
     )
     .addSubcommand((sub) =>
@@ -242,14 +248,26 @@ export async function handleLockstepControlCommand(
 
   if (sub === 'web-url') {
     const rawUrl = interaction.options.getString('url', true);
+    const rawFrontend = interaction.options.getString('frontend_url');
     const res = controller.setWebPublicUrl(interaction.guild.id, rawUrl);
     if (!res.ok || !res.url) {
-      await interaction.editReply(`⚠️ ${res.error ?? 'Gagal mengubah URL Papan Web.'}`);
+      await interaction.editReply(`⚠️ ${res.error ?? 'Gagal mengubah URL Backend Papan Web.'}`);
       return;
     }
+    let frontendLine = `• Frontend PWA aktif: **${controller.getWebFrontendUrl(interaction.guild.id)}**`;
+    if (rawFrontend) {
+      const fRes = controller.setWebFrontendUrl(interaction.guild.id, rawFrontend);
+      if (!fRes.ok || !fRes.url) {
+        await interaction.editReply(`⚠️ ${fRes.error ?? 'Gagal mengubah URL Frontend Vercel.'}`);
+        return;
+      }
+      frontendLine = `• Frontend PWA (Vercel) diperbarui: **${fRes.url}**`;
+    }
     await interaction.editReply(
-      `🌐 URL Papan Web aktif diperbarui ke **${res.url}**.\n` +
-        `Semua tombol **🌐 Buka Papan Web** di <#${binding.dashboardChannelId}> sekarang langsung memakai tautan ini.`
+      `🌐 Konfigurasi URL Papan Web diperbarui:\n` +
+        `• Backend API / Tunnel: **${res.url}**\n` +
+        `${frontendLine}\n` +
+        `Semua tombol **🌐 Buka Papan Web** di <#${binding.dashboardChannelId}> langsung memakai tautan ini.`
     );
     return;
   }

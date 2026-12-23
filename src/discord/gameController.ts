@@ -128,6 +128,7 @@ export class GameController {
   public readonly map: MapDefinition;
   public readonly tutorial: TutorialManager;
   public readonly tokenStore: WebTokenStore;
+  public readonly webServerEnabled: boolean;
   private readonly sessions = new Map<string, GuildSession>();
   private readonly guildCache = new Map<string, Guild>();
   private readonly webEventListeners = new Set<(event: GameControllerWebEvent) => void>();
@@ -139,11 +140,20 @@ export class GameController {
     private readonly voice: VoiceManager,
     private readonly threads: PrivateThreadManager,
     private readonly sound?: VoiceSoundManager,
-    tokenStore?: WebTokenStore
+    tokenStore?: WebTokenStore,
+    options?: { webServerEnabled?: boolean }
   ) {
     this.map = loadDefaultMap();
     this.tutorial = new TutorialManager(this.map);
     this.tokenStore = tokenStore ?? new WebTokenStore();
+    this.webServerEnabled = options?.webServerEnabled ?? process.env['WEB_ENABLED'] !== 'false';
+  }
+
+  public isWebCompanionActive(guildId: string): boolean {
+    if (!this.webServerEnabled) return false;
+    const session = this.sessions.get(guildId);
+    if (!session) return true;
+    return session.state.config.webCompanionEnabled;
   }
 
   public onWebEvent(cb: (event: GameControllerWebEvent) => void): () => void {
@@ -171,6 +181,22 @@ export class GameController {
     return raw.replace(/\/+$/, '');
   }
 
+  public getWebFrontendUrl(guildId: string): string {
+    const guildOverride = this.store.get(guildId)?.webFrontendUrl;
+    const envFrontend = process.env['WEB_FRONTEND_URL'];
+    const raw = (guildOverride || envFrontend || this.getWebPublicUrl(guildId)).trim();
+    return raw.replace(/\/+$/, '');
+  }
+
+  public buildPersonalBoardUrl(guildId: string, token: string): string {
+    const frontend = this.getWebFrontendUrl(guildId);
+    const api = this.getWebPublicUrl(guildId);
+    if (frontend !== api) {
+      return `${frontend}/?t=${encodeURIComponent(token)}&api=${encodeURIComponent(api)}`;
+    }
+    return `${frontend}/?t=${encodeURIComponent(token)}`;
+  }
+
   public setWebPublicUrl(guildId: string, rawUrl: string): { ok: boolean; url?: string; error?: string } {
     const trimmed = rawUrl.trim().replace(/\/+$/, '');
     let parsed: URL;
@@ -186,6 +212,24 @@ export class GameController {
       return { ok: false, error: 'URL harus diawali `http://` atau `https://`.' };
     }
     this.store.patch(guildId, { webPublicUrl: trimmed });
+    return { ok: true, url: trimmed };
+  }
+
+  public setWebFrontendUrl(guildId: string, rawUrl: string): { ok: boolean; url?: string; error?: string } {
+    const trimmed = rawUrl.trim().replace(/\/+$/, '');
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return {
+        ok: false,
+        error: 'URL Frontend Vercel tidak valid. Gunakan format `https://lockstep.vercel.app`.'
+      };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'URL Frontend harus diawali `http://` atau `https://`.' };
+    }
+    this.store.patch(guildId, { webFrontendUrl: trimmed });
     return { ok: true, url: trimmed };
   }
 
@@ -500,7 +544,8 @@ export class GameController {
           voiceChannelId: currentBinding.voiceChannelId,
           muteFailures: currentSession.lastMuteFailures,
           disconnectedPlayerIds: currentSession.disconnectedPlayerIds,
-          devTest: currentSession.devTest
+          devTest: currentSession.devTest,
+          webServerEnabled: this.webServerEnabled
         });
       } while (session.refreshQueued);
     } finally {
@@ -712,7 +757,14 @@ export class GameController {
   public async updateLobbySettings(guild: Guild, patch: Partial<GameConfig>): Promise<void> {
     const session = this.sessions.get(guild.id);
     if (!session || session.state.phase !== 'LOBBY') return;
+    const wasWebEnabled = session.state.config.webCompanionEnabled;
     session.state = updateLobbyConfig(session.state, patch);
+    if (wasWebEnabled && !session.state.config.webCompanionEnabled) {
+      this.tokenStore.revokeGuild(guild.id);
+      this.emitWebEvent({ type: 'SESSION_RESET', guildId: guild.id });
+    } else {
+      this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
+    }
     await this.refreshDashboard(guild);
   }
 

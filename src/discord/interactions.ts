@@ -645,6 +645,7 @@ export async function handleButtonInteraction(
     id === CUSTOM_IDS.DEV_NEXT_PHASE ||
     id === CUSTOM_IDS.TOGGLE_VOICE_SFX ||
     id === CUSTOM_IDS.TOGGLE_STEP_ADVISOR ||
+    id === CUSTOM_IDS.TOGGLE_WEB_COMPANION ||
     id === CUSTOM_IDS.START_GAME
   ) {
     if (!isManager) {
@@ -666,9 +667,15 @@ export async function handleButtonInteraction(
   }
 
   if (id === CUSTOM_IDS.OPEN_WEB_BOARD) {
+    if (!controller.isWebCompanionActive(guild.id)) {
+      await interaction.reply({
+        content: '🤖 Mode Papan Web (PWA) sedang dimatikan untuk match ini. Mainkan langsung lewat dropdown `#papan-kontrol`.',
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
     const tokenRec = controller.tokenStore.issue(guild.id, interaction.user.id);
-    const baseUrl = controller.getWebPublicUrl(guild.id);
-    const boardUrl = `${baseUrl}/?t=${encodeURIComponent(tokenRec.token)}`;
+    const boardUrl = controller.buildPersonalBoardUrl(guild.id, tokenRec.token);
     const linkRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setLabel('🌐 Buka Papan Web Pribadimu')
@@ -679,9 +686,24 @@ export async function handleButtonInteraction(
       content:
         `🗺️ **Tautan Papan Web Pribadi** siap dibuka:\n` +
         `${boardUrl}\n` +
-        `*(Jangan bagikan tautan ini ke pemain lain — tautan terikat ke akun & peranmu untuk sesi ini.)*`,
+        `*(Jangan bagikan tautan ini ke pemain lain — token terikat ke akun & peranmu untuk match ini.)*`,
       components: [linkRow],
       flags: MessageFlags.Ephemeral
+    });
+    return;
+  }
+
+  if (id === CUSTOM_IDS.TOGGLE_WEB_COMPANION) {
+    if (session.state.phase !== 'LOBBY') {
+      await interaction.reply({
+        content: 'Mode Papan Web (PWA) hanya bisa diubah saat fase **LOBBY**.',
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+    await interaction.deferUpdate();
+    await controller.updateLobbySettings(guild, {
+      webCompanionEnabled: !session.state.config.webCompanionEnabled
     });
     return;
   }

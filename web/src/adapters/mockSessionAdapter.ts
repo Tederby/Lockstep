@@ -112,6 +112,7 @@ function tierRank(t: WebVisibilityTier): number {
  */
 export class MockSessionAdapter implements ClientSessionAdapter {
   public readonly mode = 'mock' as const;
+  public readonly assetBaseUrl = '.';
   private events: SessionAdapterEvents | null = null;
   private mapIndex: ClientMapIndex;
   private cycle = 1;

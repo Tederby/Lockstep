@@ -9,6 +9,7 @@ export interface GuildBinding {
   memberRoleId?: string;
   dashboardMessageId?: string;
   webPublicUrl?: string;
+  webFrontendUrl?: string;
 }
 
 type GuildStoreData = Record<string, GuildBinding>;
