@@ -40,7 +40,7 @@ Location-based abilities live on **8 interactive Room Gimmicks** (`src/config/gi
    - Ends when all alive players click **`Selesai Rapat`** or the briefing timer expires.
 3. **`ROAMING_STEP` $\leftrightarrow$ `ROAMING_PAUSE` (FNaF-Style Multi-Step Roaming)**
    - All VC participants are Server-Muted.
-   - Dashboard shows a **public 25-option destination dropdown** directly inside `#papan-kontrol` (`Diam di Tempat` + all 24 selectable rooms, each showing floor, active `🔍 TKP` / `⚠️ Blackout` tags, and plain-Indonesian gimmick hints). Choices are confirmed privately via an ephemeral message showing automatic Task/Gimmick/TKP previews plus direct inline controls (Good `Kotak Suara` target menu; Devil quick mode buttons, `Abaikan Mayat`, `Buru Target`, and Blackout target dropdowns). The same ephemeral **auto-updates in place** with the pre-rendered personal map & 3-tier clue log once the step resolves (`ROAMING_PAUSE`), while older ephemerals auto-delete to prevent stacking. **`🗺️ Buka Peta`** remains available to reopen the map if dismissed (and for Spectator/Arwah views). Players who do not pick automatically stay put (`STAY`).
+   - Dashboard shows **3 floor-grouped public destination dropdowns** (`🏢 Lantai 1 & Halaman`, `🏛️ Lantai 2`, `🕳️ Bawah Tanah B1F`) plus a 1-click **`🧍 Diam`** button directly inside `#papan-kontrol` (covering all 24 selectable rooms including **`Jalan Belakang (1F)`**, each showing floor, active `🔍 TKP` / `⚠️ Blackout` tags, and plain-Indonesian gimmick hints). Choices are confirmed privately via an ephemeral message showing automatic Task/Gimmick/TKP previews plus direct inline controls (Good `Kotak Suara` target menu; Devil `Abaikan Mayat` and Blackout target dropdowns). The same ephemeral **auto-updates in place** with the pre-rendered personal map & 3-tier clue log once the step resolves (`ROAMING_PAUSE`), while older ephemerals auto-delete to prevent stacking. **`🗺️ Buka Peta`** remains available to reopen the map if dismissed (and for Spectator/Arwah views). Players who do not pick automatically stay put (`STAY`).
    - On completion (all submitted or timer expired), the Dashboard switches to **`ROAMING_PAUSE`** (4s), removing the dropdown cleanly while pre-rendering every player's 3-tier WebP folio into RAM.
    - Step 1 of every cycle uses a deterministic **3-wave departure stagger** (`(index + cycle) % 3`) from single-exit `f1_courtroom` to prevent tick-1 chokepoint pile-ups.
 4. **Forced Return $\rightarrow$ `DAY_REPORT` $\rightarrow$ `DISCUSSION_VOTE`**
@@ -55,9 +55,9 @@ Location-based abilities live on **8 interactive Room Gimmicks** (`src/config/gi
 
 ## 4. Three-Tier Diegetic Clue System
 
-- **Implicit Lv1 (`implicit_presence` — `?` silhouette, no count/name):**
+- **Implicit Lv1 (`implicit_presence` — single dashed silhouette with acoustic wave arcs, no count/name):**
   - Strictly **indoor-only** (`!isOutdoor`) wall-adjacent audio (`wallAdjacentRoomIds`) behind solid walls with no doorway, OR any explicit sighting obscured by an active Sector Blackout.
-- **Implicit Lv2 (`implicit_count` — `×N` silhouette, no name):**
+- **Implicit Lv2 (`implicit_count` — overlapping dashed silhouette circles matching occupant count, no name):**
   - Doorway line-of-sight (`doorSightRoomIds`) when passing in front of a room doorway reveals *how many* alive occupants are inside, without identities.
 - **Explicit (`explicit` — Vintage-Tinted Discord PFP + Name):**
   - Direct passing (`same_node` while moving or `edge_swap` crossing opposite directions) OR ending a step in the same room (`final_room`, covering both players entering X or player D entering stationary player C's room Y).

@@ -1005,6 +1005,23 @@ export async function handleButtonInteraction(
     return;
   }
 
+  // Public 1-click STAY button on Dashboard -> ALWAYS deferReply ephemeral (NEVER update Dashboard!)
+  if (id === CUSTOM_IDS.ROAMING_STAY_BTN) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const res = await controller.submitRoamingChoice(guild, interaction.user.id, 'STAY', interaction);
+    if (!res.ok) {
+      await interaction.editReply('⚠️ Langkah ini sudah berakhir atau kamu tidak berstatus pemain hidup.');
+      return;
+    }
+    if (res.stepResolved) {
+      return;
+    }
+    await interaction.editReply(
+      buildStepConfirmationPayload(controller, session, interaction.user.id, 'STAY')
+    );
+    return;
+  }
+
   // VIEW_PERSONAL_MAP — STRICTLY serves pre-rendered RAM buffer (ZERO on-demand rendering!)
   if (id === CUSTOM_IDS.VIEW_PERSONAL_MAP) {
     const payload = buildPersonalMapPayload(controller.map, session, interaction.user.id);
@@ -1070,8 +1087,13 @@ export async function handleSelectMenuInteraction(
   const session = controller.getSession(guild.id);
   if (!session) return;
 
-  // CRITICAL: Public Dashboard dropdown! Always deferReply ephemeral (NEVER update the shared Dashboard!)
-  if (id === CUSTOM_IDS.ROAMING_DEST_SELECT) {
+  // CRITICAL: Public Dashboard floor dropdowns! Always deferReply ephemeral (NEVER update the shared Dashboard!)
+  if (
+    id === CUSTOM_IDS.ROAMING_DEST_1F ||
+    id === CUSTOM_IDS.ROAMING_DEST_2F ||
+    id === CUSTOM_IDS.ROAMING_DEST_B1F ||
+    id === CUSTOM_IDS.ROAMING_DEST_SELECT
+  ) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const res = await controller.submitRoamingChoice(guild, interaction.user.id, value, interaction);
     if (!res.ok) {

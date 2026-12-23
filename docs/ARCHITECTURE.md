@@ -32,8 +32,8 @@ lockstep/
   - Modules: `types.ts`, `rng.ts`, `graph.ts`, `tasks.ts`, `gimmickResolver.ts`, `intel.ts`, `simulation.ts`, `gameState.ts`, `botAi.ts`, `stepAdvisor.ts`, `balanceSim.ts`.
 - **`src/renderer/` (`@napi-rs/canvas` — Diegetic Gothic Investigation Style)**
   - `avatarCache.ts`: Pre-fetches Discord player avatars (`64×64`) once at `startMatch()` into RAM (skipping virtual `isBotAi` players) with vintage ink monogram fallback.
-  - `baseMap.ts`: Composites `assets/maps/{1f,2f,b1f}.png` into a `1280×1024` aged-parchment folio (`1F` top hero, `2F` bottom-left, `B1F` bottom-right, legend footer strip), memoizes in-flight floor PNG promises, and exports `drawRoomLabels()` + 2D bounding-box `LabelPlacer` (including `placeCircleAvoidingBoxes()`).
-  - `mapRenderer.ts`: Enforces 5-layer z-order (floorplans → full-room `roomBounds`/`roomPolygon` washes including Devil `Solo Lalu` dashed outline → routes, endpoint pins & non-crossing curved dashed stair connectors → room names → collision-avoided topmost PFP/names & `?`/`×N` icons) with zero tick stamps and a ruled bottom Diegetic Legend bar.
+  - `baseMap.ts`: Composites `assets/maps/{1f,2f,b1f}.png` into a `1280×1024` aged-parchment folio (`1F` top hero, `2F` bottom-left, `B1F` bottom-right, legend footer strip), memoizes in-flight floor PNG promises, and exports `drawRoomLabels()` + 2D bounding-box `LabelPlacer` (including atomic `placeUnitAvoidingBoxes()` with room-bounds clamping).
+  - `mapRenderer.ts`: Enforces 5-layer z-order (floorplans → crisp antique-ink `roomBounds`/`roomPolygon` washes including Devil `Solo Lalu` dashed crimson → collinear-simplified continuous routes with `Mulai` rings, crimson wax teardrop `Akhir`/`Diam` pins & curved dashed stair connectors → room names → atomic room-clamped PFP+name units, overlapping implicit silhouettes without `×N`/`?`, deduplicated Devil witness alerts, and Step-0 `R. Sidang` alive-player roster) with a ruled bottom Diegetic Legend bar.
   - `eventCards.ts`: Renders compact `760×340` Diegetic parchment WebP Event Cards (`renderBriefingCard`, `renderCorpseEventCard`, `renderVoteVerdictCard`, `renderGameOverCard`) using font-independent vector wax-seal emblems (`drawSealEmblem`).
   - `cache.ts`: `RoundRenderCache` renders sequentially (preventing Windows native `@napi-rs/canvas` threadpool crashes under concurrent WebP encodes) and stores `publicBuffer`, `spectatorBuffer` (single shared omniscient folio per step), `eventCardBuffer`, Step-0 initial Task/Radar maps (`preRenderInitialCycleMaps`), and per-player WebP `Buffer`s in RAM (`< 450 KB` folios, `< 100 KB` event cards).
 - **`src/discord/` & `src/index.ts`**
@@ -41,10 +41,10 @@ lockstep/
 
 ## 3. Single-Channel Dashboard, Latency & Recovery Invariants
 
-- **Public 25-Option Dropdown Safety:**
-  - During `ROAMING_STEP`, `#papan-kontrol` mounts a public `StringSelectMenu` (`ROAMING_DEST_SELECT`) with 25 options (`STAY` + 24 selectable rooms).
-  - Handler **always** calls `interaction.deferReply({ flags: MessageFlags.Ephemeral })` **before** calling `controller.submitRoamingChoice()` — never `update()`/`deferUpdate()`, preventing overwrites of the shared Dashboard.
-  - During `ROAMING_PAUSE`, the Dashboard is edited to remove the dropdown cleanly without channel spam.
+- **Public 3-Floor Roaming Dropdowns & 1-Click STAY Safety:**
+  - During `ROAMING_STEP`, `#papan-kontrol` mounts 3 floor-grouped public `StringSelectMenu`s (`ROAMING_DEST_1F` 17 rooms, `ROAMING_DEST_2F` 4 rooms, `ROAMING_DEST_B1F` 3 rooms) plus a 1-click **`🧍 Diam`** (`ROAMING_STAY_BTN`) button on Row 4 (4 rows normal / 5 rows Dev Test).
+  - Handlers **always** call `interaction.deferReply({ flags: MessageFlags.Ephemeral })` **before** calling `controller.submitRoamingChoice()` — never `update()`/`deferUpdate()`, preventing overwrites of the shared Dashboard.
+  - During `ROAMING_PAUSE`, the Dashboard is edited to remove all 3 floor dropdowns cleanly without channel spam.
 - **3-Second Interaction Deadline:**
   - `BRIEFING_READY` and `VOTE_SELECT` call `interaction.deferUpdate()` before running transitions.
   - `VIEW_PERSONAL_MAP` strictly reads pre-rendered WebP buffers from `RoundRenderCache`.

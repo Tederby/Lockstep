@@ -135,6 +135,11 @@ export class RoundRenderCache {
       .filter((c) => c.discovered)
       .map((c) => c.roomId);
 
+    const rosterBase = alivePlayers.map((p) => ({
+      id: p.id,
+      displayName: p.displayName
+    }));
+
     this.publicBuffer = await renderPublicMap(
       map,
       {
@@ -148,10 +153,15 @@ export class RoundRenderCache {
         missingNotices: [],
         abandonedAnomalies: []
       },
-      options
+      { ...options, initialPlayers: rosterBase }
     );
 
     for (const p of alivePlayers) {
+      const initialPlayers = alivePlayers.map((ap) => ({
+        id: ap.id,
+        displayName: ap.displayName,
+        isViewer: ap.id === p.id
+      }));
       const dummyPath = {
         playerId: p.id,
         startRoomId: p.currentRoom,
@@ -171,7 +181,7 @@ export class RoundRenderCache {
             currentTask: state.cycleTasks[p.id],
             activeBlackoutNodeIds: state.activeBlackoutNodeIds
           },
-          { ...options, playerDisplayName: p.displayName }
+          { ...options, playerDisplayName: p.displayName, initialPlayers }
         );
         this.playerBuffers.set(p.id, buf);
       } else if (p.faction === 'EVIL') {
@@ -191,7 +201,7 @@ export class RoundRenderCache {
             previousStepSoloRooms: [],
             activeBlackoutNodeIds: state.activeBlackoutNodeIds
           },
-          { ...options, playerDisplayName: p.displayName }
+          { ...options, playerDisplayName: p.displayName, initialPlayers }
         );
         this.playerBuffers.set(p.id, buf);
       }

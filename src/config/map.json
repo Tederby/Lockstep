@@ -33,7 +33,7 @@
       "wing": "B1F",
       "selectable": true,
       "isOutdoor": false,
-      "labelOffset": [0, -34],
+      "labelOffset": [0, -50],
       "roomBounds": [149, 80, 636, 179]
     },
     {
@@ -46,7 +46,7 @@
       "wing": "B1F",
       "selectable": true,
       "isOutdoor": false,
-      "labelOffset": [0, 34],
+      "labelOffset": [0, 66],
       "roomBounds": [297, 309, 375, 390]
     },
     {
@@ -59,7 +59,7 @@
       "wing": "B1F",
       "selectable": true,
       "isOutdoor": false,
-      "labelOffset": [0, 44],
+      "labelOffset": [0, 96],
       "roomBounds": [655, 274, 835, 425]
     },
 
@@ -76,7 +76,7 @@
       "isChokepoint": true,
       "doorSightRoomIds": ["f1_parlor"],
       "wallAdjacentRoomIds": ["f1_courtroom_passage"],
-      "labelOffset": [0, -34],
+      "labelOffset": [-28, -48],
       "roomBounds": [482, 263, 637, 432]
     },
     {
@@ -91,7 +91,7 @@
       "isOutdoor": false,
       "isChokepoint": true,
       "wallAdjacentRoomIds": ["f1_courtyard", "f1_wc"],
-      "labelOffset": [0, -38],
+      "labelOffset": [0, -64],
       "roomBounds": [482, 80, 636, 260]
     },
     {
@@ -109,15 +109,17 @@
     },
     {
       "id": "f1_ws_corridor",
-      "name": "Koridor Barat-Selatan (1F)",
-      "shortLabel": "Koridor BS",
+      "name": "Jalan Belakang (1F)",
+      "shortLabel": "Jalan Belakang",
       "floor": "1F",
-      "x": 164,
-      "y": 314,
-      "wing": "1F • Barat",
-      "selectable": false,
+      "x": 360,
+      "y": 414,
+      "wing": "1F • Barat Daya",
+      "selectable": true,
       "isOutdoor": false,
-      "wallAdjacentRoomIds": ["f1_shower", "f1_parlor"]
+      "wallAdjacentRoomIds": ["f1_shower", "f1_parlor"],
+      "labelOffset": [12, 0],
+      "roomPolygon": [[146, 196], [186, 196], [186, 362], [276, 362], [276, 396], [478, 396], [478, 430], [268, 430], [268, 394], [146, 394]]
     },
     {
       "id": "f1_courtroom_passage",
@@ -144,6 +146,7 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_courtyard"],
+      "labelOffset": [6, -28],
       "roomBounds": [377, 304, 476, 395]
     },
     {
@@ -157,13 +160,13 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_storage"],
-      "labelOffset": [-20, -18],
+      "labelOffset": [-28, -20],
       "roomBounds": [193, 81, 329, 143]
     },
     {
       "id": "f1_storage",
       "name": "Gudang Kecil (1F)",
-      "shortLabel": "Gudang Kecil",
+      "shortLabel": "Gudang",
       "floor": "1F",
       "x": 360,
       "y": 114,
@@ -171,6 +174,7 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_infirmary", "f1_wc"],
+      "labelOffset": [5, -18],
       "roomBounds": [331, 81, 398, 143]
     },
     {
@@ -184,6 +188,7 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_storage", "f1_lounge"],
+      "labelOffset": [3, -18],
       "roomBounds": [400, 81, 479, 143]
     },
     {
@@ -197,7 +202,7 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_shower", "f1_parlor", "f1_lounge"],
-      "labelOffset": [0, 32],
+      "labelOffset": [7, 36],
       "roomBounds": [349, 198, 479, 301]
     },
     {
@@ -211,7 +216,7 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_courtyard"],
-      "labelOffset": [0, 32],
+      "labelOffset": [10, 36],
       "roomBounds": [193, 195, 346, 300]
     },
     {
@@ -226,6 +231,7 @@
       "isOutdoor": false,
       "doorSightRoomIds": ["f1_kitchen"],
       "wallAdjacentRoomIds": ["f1_courtroom"],
+      "labelOffset": [0, -76],
       "roomBounds": [710, 137, 799, 324]
     },
     {
@@ -238,6 +244,7 @@
       "wing": "1F • Timur",
       "selectable": true,
       "isOutdoor": false,
+      "labelOffset": [0, -3],
       "roomBounds": [710, 94, 799, 134]
     },
     {
@@ -251,21 +258,20 @@
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f1_dining_hall"],
+      "labelOffset": [0, -138],
       "roomBounds": [801, 101, 962, 395]
     },
 
     {
-      "id": "ext_front_yard",
-      "name": "Halaman Depan (Luar)",
-      "shortLabel": "Halaman Depan",
+      "id": "ext_south_gate",
+      "name": "Gerbang Selatan (Luar)",
+      "shortLabel": "Gerbang",
       "floor": "1F",
-      "x": 342,
-      "y": 464,
+      "x": 557,
+      "y": 476,
       "wing": "Luar • Selatan",
-      "selectable": true,
-      "isOutdoor": true,
-      "labelOffset": [0, -18],
-      "roomBounds": [240, 444, 475, 488]
+      "selectable": false,
+      "isOutdoor": true
     },
     {
       "id": "ext_west_path",
@@ -288,6 +294,7 @@
       "wing": "Luar • Barat Laut",
       "selectable": true,
       "isOutdoor": true,
+      "labelOffset": [6, -2],
       "roomBounds": [148, 11, 283, 56]
     },
     {
@@ -300,6 +307,7 @@
       "wing": "Luar • Utara",
       "selectable": true,
       "isOutdoor": true,
+      "labelOffset": [16, -2],
       "roomPolygon": [[332, 79], [332, 60], [385, 28], [428, 28], [478, 60], [478, 79]]
     },
     {
@@ -319,12 +327,12 @@
       "name": "Ruang Api (Guesthouse)",
       "shortLabel": "R. Api",
       "floor": "1F",
-      "x": 748,
-      "y": 38,
+      "x": 758,
+      "y": 36,
       "wing": "Guesthouse",
       "selectable": true,
       "isOutdoor": true,
-      "labelOffset": [0, -24],
+      "labelOffset": [0, -28],
       "roomBounds": [725, 14, 792, 56]
     },
     {
@@ -332,12 +340,12 @@
       "name": "Ruang Air (Guesthouse)",
       "shortLabel": "R. Air",
       "floor": "1F",
-      "x": 834,
-      "y": 38,
+      "x": 845,
+      "y": 36,
       "wing": "Guesthouse",
       "selectable": true,
       "isOutdoor": true,
-      "labelOffset": [0, -24],
+      "labelOffset": [0, -28],
       "roomBounds": [810, 14, 880, 56]
     },
     {
@@ -345,12 +353,12 @@
       "name": "Ruang Tanah (Guesthouse)",
       "shortLabel": "R. Tanah",
       "floor": "1F",
-      "x": 920,
-      "y": 38,
+      "x": 930,
+      "y": 36,
       "wing": "Guesthouse",
       "selectable": true,
       "isOutdoor": true,
-      "labelOffset": [0, -24],
+      "labelOffset": [0, -28],
       "roomBounds": [896, 14, 964, 56]
     },
 
@@ -367,7 +375,7 @@
       "isChokepoint": true,
       "doorSightRoomIds": ["f2_recreation", "f2_atelier"],
       "wallAdjacentRoomIds": ["f2_library"],
-      "labelOffset": [0, -34],
+      "labelOffset": [12, -62],
       "roomBounds": [485, 81, 637, 391]
     },
     {
@@ -404,6 +412,7 @@
       "wing": "2F • Barat",
       "selectable": true,
       "isOutdoor": false,
+      "labelOffset": [18, -56],
       "roomPolygon": [[194, 125], [480, 125], [480, 194], [348, 194], [348, 301], [194, 301]]
     },
     {
@@ -411,12 +420,12 @@
       "name": "Atelier Noa (2F)",
       "shortLabel": "Atelier Noa",
       "floor": "2F",
-      "x": 410,
+      "x": 428,
       "y": 346,
       "wing": "2F • Barat Daya",
       "selectable": true,
       "isOutdoor": false,
-      "labelOffset": [-28, -28],
+      "labelOffset": [0, 30],
       "roomBounds": [376, 303, 480, 394]
     },
     {
@@ -424,13 +433,13 @@
       "name": "Perpustakaan (2F)",
       "shortLabel": "Perpustakaan",
       "floor": "2F",
-      "x": 710,
+      "x": 720,
       "y": 285,
       "wing": "2F • Timur",
       "selectable": true,
       "isOutdoor": false,
       "wallAdjacentRoomIds": ["f2_hall"],
-      "labelOffset": [0, -54],
+      "labelOffset": [0, -76],
       "roomBounds": [640, 185, 799, 391]
     }
   ],
@@ -445,12 +454,12 @@
 
     { "from": "f1_entrance_hall", "to": "f1_lounge" },
     { "from": "f1_entrance_hall", "to": "f1_parlor", "waypoints": [[557, 349]] },
-    { "from": "f1_entrance_hall", "to": "f1_ws_corridor", "waypoints": [[557, 412], [270, 412], [270, 384], [164, 384]] },
+    { "from": "f1_entrance_hall", "to": "f1_ws_corridor", "waypoints": [[557, 414]] },
     { "from": "f1_entrance_hall", "to": "f1_courtroom_passage", "waypoints": [[557, 405], [702, 405]] },
-    { "from": "f1_entrance_hall", "to": "ext_front_yard", "waypoints": [[557, 480], [342, 480]] },
+    { "from": "f1_entrance_hall", "to": "ext_south_gate" },
 
     { "from": "f1_lounge", "to": "f1_nw_corridor" },
-    { "from": "f1_nw_corridor", "to": "f1_ws_corridor", "waypoints": [[164, 169]] },
+    { "from": "f1_nw_corridor", "to": "f1_ws_corridor", "waypoints": [[164, 169], [164, 380], [272, 380], [272, 414]] },
     { "from": "f1_nw_corridor", "to": "f1_infirmary", "waypoints": [[292, 169], [292, 142]] },
     { "from": "f1_nw_corridor", "to": "f1_storage", "waypoints": [[360, 169]] },
     { "from": "f1_nw_corridor", "to": "f1_wc", "waypoints": [[454, 169], [454, 142]] },
@@ -461,21 +470,21 @@
     { "from": "f1_dining_hall", "to": "f1_kitchen", "waypoints": [[774, 195], [774, 116]] },
     { "from": "f1_courtroom_passage", "to": "f1_courtroom", "waypoints": [[882, 364]] },
 
-    { "from": "ext_front_yard", "to": "ext_west_path", "waypoints": [[110, 464]] },
-    { "from": "ext_front_yard", "to": "ext_guesthouse_yard", "waypoints": [[985, 464], [985, 78]] },
+    { "from": "ext_south_gate", "to": "ext_west_path", "waypoints": [[110, 476]] },
+    { "from": "ext_south_gate", "to": "ext_guesthouse_yard", "waypoints": [[985, 476], [985, 78]] },
     { "from": "ext_west_path", "to": "f1_infirmary", "waypoints": [[110, 102], [190, 102]] },
     { "from": "ext_west_path", "to": "ext_warehouse", "waypoints": [[110, 74], [210, 74]] },
     { "from": "ext_warehouse", "to": "ext_sunroom", "waypoints": [[210, 74], [308, 74], [308, 22], [388, 22]] },
     { "from": "ext_sunroom", "to": "ext_guesthouse_yard", "waypoints": [[388, 22], [580, 22], [580, 78]] },
-    { "from": "ext_guesthouse_yard", "to": "ext_fire_room", "waypoints": [[762, 78]] },
-    { "from": "ext_guesthouse_yard", "to": "ext_water_room" },
-    { "from": "ext_guesthouse_yard", "to": "ext_earth_room", "waypoints": [[932, 78]] },
+    { "from": "ext_guesthouse_yard", "to": "ext_fire_room", "waypoints": [[758, 78]] },
+    { "from": "ext_guesthouse_yard", "to": "ext_water_room", "waypoints": [[845, 78]] },
+    { "from": "ext_guesthouse_yard", "to": "ext_earth_room", "waypoints": [[930, 78]] },
 
     { "from": "f2_hall", "to": "f2_recreation", "waypoints": [[474, 172]] },
     { "from": "f2_hall", "to": "f2_south_corridor" },
     { "from": "f2_hall", "to": "f2_outer_corridor", "waypoints": [[549, 98], [159, 98]] },
     { "from": "f2_south_corridor", "to": "f2_atelier", "waypoints": [[549, 367], [474, 367]] },
-    { "from": "f2_south_corridor", "to": "f2_library", "waypoints": [[710, 406]] },
+    { "from": "f2_south_corridor", "to": "f2_library", "waypoints": [[720, 406]] },
     { "from": "f2_south_corridor", "to": "f2_outer_corridor", "waypoints": [[277, 406], [277, 370], [159, 370]] }
   ]
 }

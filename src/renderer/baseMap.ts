@@ -150,6 +150,102 @@ export class LabelPlacer {
     return { x: cx, y: cy };
   }
 
+  /**
+   * Places an atomic visual unit (e.g., PFP circle + tightly-attached nickname right beneath it)
+   * as a single indivisible bounding box so the name NEVER detaches from its circle.
+   * When `preferBounds` (a room's projected interior bounds) is provided, attempts positions
+   * strictly inside the room first before falling back to nearby unobstructed spots.
+   */
+  public placeUnitAvoidingBoxes(
+    cx: number,
+    cy: number,
+    halfW: number,
+    topH: number,
+    bottomH: number,
+    pad = 2,
+    preferBounds?: RectBox
+  ): { x: number; y: number } {
+    const makeBox = (x: number, y: number): RectBox => ({
+      x1: x - halfW - pad,
+      y1: y - topH - pad,
+      x2: x + halfW + pad,
+      y2: y + bottomH + pad
+    });
+
+    const clampToBounds = (x: number, y: number, b: RectBox): { x: number; y: number } => {
+      const minX = b.x1 + halfW + 2;
+      const maxX = b.x2 - halfW - 2;
+      const minY = b.y1 + topH + 2;
+      const maxY = b.y2 - bottomH - 2;
+      return {
+        x: minX <= maxX ? Math.max(minX, Math.min(maxX, x)) : (b.x1 + b.x2) / 2,
+        y: minY <= maxY ? Math.max(minY, Math.min(maxY, y)) : (b.y1 + b.y2) / 2
+      };
+    };
+
+    const stepX = Math.max(18, halfW + 8);
+    const stepY = Math.max(18, Math.round((topH + bottomH) * 0.58));
+    const offsets: Array<[number, number]> = [
+      [0, 0],
+      [0, stepY],
+      [0, -stepY],
+      [stepX, 0],
+      [-stepX, 0],
+      [stepX, stepY],
+      [-stepX, stepY],
+      [stepX, -stepY],
+      [-stepX, -stepY],
+      [0, stepY * 2],
+      [0, -stepY * 2],
+      [stepX * 2, 0],
+      [-stepX * 2, 0],
+      [stepX * 1.5, stepY * 1.5],
+      [-stepX * 1.5, stepY * 1.5],
+      [stepX * 1.5, -stepY * 1.5],
+      [-stepX * 1.5, -stepY * 1.5]
+    ];
+
+    const fitsFolio = (box: RectBox): boolean =>
+      box.x1 >= 24 && box.x2 <= FOLIO_WIDTH - 24 && box.y1 >= 52 && box.y2 <= 950;
+
+    if (preferBounds) {
+      const anchor = clampToBounds(cx, cy, preferBounds);
+      for (const [ox, oy] of offsets) {
+        const nx = anchor.x + ox;
+        const ny = anchor.y + oy;
+        const box = makeBox(nx, ny);
+        if (
+          box.x1 < preferBounds.x1 - 4 ||
+          box.x2 > preferBounds.x2 + 4 ||
+          box.y1 < preferBounds.y1 - 4 ||
+          box.y2 > preferBounds.y2 + 4
+        ) {
+          continue;
+        }
+        if (fitsFolio(box) && !this.collides(box)) {
+          this.boxes.push(box);
+          return { x: nx, y: ny };
+        }
+      }
+    }
+
+    const baseAnchor = preferBounds ? clampToBounds(cx, cy, preferBounds) : { x: cx, y: cy };
+    for (const [ox, oy] of offsets) {
+      const nx = baseAnchor.x + ox;
+      const ny = baseAnchor.y + oy;
+      const box = makeBox(nx, ny);
+      if (!fitsFolio(box)) continue;
+      if (!this.collides(box)) {
+        this.boxes.push(box);
+        return { x: nx, y: ny };
+      }
+    }
+
+    const fallback = makeBox(baseAnchor.x, baseAnchor.y);
+    this.boxes.push(fallback);
+    return baseAnchor;
+  }
+
   private collides(candidate: RectBox): boolean {
     for (const b of this.boxes) {
       if (

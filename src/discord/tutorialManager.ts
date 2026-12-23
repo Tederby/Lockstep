@@ -254,8 +254,17 @@ export async function renderTutorialFixturesSequentially(
     activeBlackoutNodeIds: []
   };
 
+  const tutRoster = [
+    { id: 'tut_self', displayName: 'Kamu', isViewer: true },
+    { id: 'tut_alya', displayName: 'Alya' },
+    { id: 'tut_bima', displayName: 'Bima' },
+    { id: 'tut_citra', displayName: 'Citra' },
+    { id: 'tut_eka', displayName: 'Eka' }
+  ];
+
   const goodStep0 = await renderGoodPersonalMap(map, goodStep0Intel, {
     playerDisplayName: 'Kamu',
+    initialPlayers: tutRoster,
     format: 'webp'
   });
   const goodStep2 = await renderGoodPersonalMap(map, goodStep2Intel, {
@@ -268,6 +277,7 @@ export async function renderTutorialFixturesSequentially(
   });
   const evilStep0 = await renderEvilTacticalMap(map, evilStep0Intel, {
     playerDisplayName: 'Kamu',
+    initialPlayers: tutRoster,
     format: 'webp'
   });
   const evilStep2 = await renderEvilTacticalMap(map, evilStep2Intel, {
@@ -467,8 +477,8 @@ export class TutorialManager {
           .setDescription(
             '✅ Tugas selesai! Saat langkah berakhir, peta pribadimu muncul otomatis:\n' +
               '• **Eksplisit (Lingkaran Merah + Nama):** Berpapasan/sekamar → kamu bertemu **Alya** di Lobi Utama.\n' +
-              '• **Implisit Pintu (`×2`):** Mengintip pintu saat lewat → ada 2 orang di Atelier Noa (tanpa nama).\n' +
-              '• **Implisit Dinding (`?`):** Suara balik dinding indoor di Aula 2F (tanpa nama/jumlah).\n' +
+              '• **Implisit Pintu (Siluet Bertumpuk):** Mengintip pintu saat lewat → ada 2 orang di Atelier Noa (tanpa nama).\n' +
+              '• **Implisit Dinding (Siluet Gelombang Suara):** Suara balik dinding indoor di Aula 2F (tanpa nama/jumlah).\n' +
               '• **Gimmick Otomatis (`Arsip Sensor Manor`):** Ruangan teramai langkah lalu adalah **Lobi Utama (1F)**.\n' +
               '👉 **Aksi:** Pilih bukti yang **100% memastikan identitas pemain**!' +
               feedbackBlock

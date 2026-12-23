@@ -1,5 +1,18 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Map Intuitiveness Overhaul, Outdoor/Corridor Path Fixes & 3-Floor Roaming Dropdowns
+- **Map Topology & Label Offsets (`src/config/map.json`):**
+  - Removed selectable `ext_front_yard` (`Halaman Depan`), added direct exterior front-porch junction `ext_south_gate` `(557, 476)` so `Lobi Utama ↔ Guesthouse (R. Api/Air/Tanah)` turns directly right and `Lobi Utama ↔ Gudang Luar` turns left-then-up with zero western overshoot, and promoted `f1_ws_corridor` to selectable **`Jalan Belakang (1F)`** (maintaining 24 selectable rooms).
+  - Re-verified `labelOffset` / `shortLabel` across all 24 rooms so every room name stays clear of walls and leaves interiors open for player markers.
+- **Diegetic Renderer Overhaul (`src/renderer/baseMap.ts`, `src/renderer/mapRenderer.ts`, `src/renderer/cache.ts`, `src/discord/tutorialManager.ts`):**
+  - Added atomic `LabelPlacer.placeUnitAvoidingBoxes()` with room-bounds clamping so PFP circles and nicknames never detach across room labels or float outside room walls.
+  - Replaced `×N` / `?` implicit text with intuitive overlapping dashed silhouette circles (door sight) and acoustic wave-arc silhouettes (wall audio / blackout), and upgraded route endpoints to crisp `Mulai` rings vs crimson wax teardrop `Akhir` / `Diam` map pins.
+  - Added continuous floor polyline simplification (`simplifyCorridorHairpins`) eliminating corridor U-turn detours (e.g., `Gudang → Halaman Dalam`), boosted antique-ink room wash legibility, rendered the Step-0 alive-player roster inside `R. Sidang`, deduplicated Devil witness alerts per `witnessPlayerId`, and separated TKP `×` marks from route pins on Spectator maps.
+- **3-Floor Roaming Dropdowns & 1-Click `🧍 Diam` (`src/discord/dashboardManager.ts`, `src/discord/interactions.ts`):**
+  - Replaced single 25-option roaming menu with 3 floor-grouped public dropdowns (`ROAMING_DEST_1F`, `ROAMING_DEST_2F`, `ROAMING_DEST_B1F`) plus 1-click **`🧍 Diam`** (`ROAMING_STAY_BTN`) button on Row 4 (4 rows normal / 5 rows Dev Test), all using `deferReply(ephemeral)`.
+- **Verification & Tests (`tests/engine/graph.test.ts`, `tests/discord/interactions.test.ts`):**
+  - `npm run typecheck`, `npm run build`, `npm test` (**12 suites, 51/51 passing**), `npm run test:render` (`public.webp` 77.7 KB, `good_player.webp` 83.7 KB, `devil_cheatsheet.webp` 87.0 KB, `spectator_godview.webp` 90.0 KB), and 9 visual stress-test scenarios all verified via `read_file`.
+
 ## 2026-12-23 — Zero-Leak Multi-Option Tactical Step Advisor
 - **Pure Engine Advisor (`src/engine/types.ts`, `src/config/defaults.ts`, `src/engine/stepAdvisor.ts`, `src/engine/index.ts`):**
   - Added `stepAdvisorEnabled` (default `true`) to `GameConfig`.

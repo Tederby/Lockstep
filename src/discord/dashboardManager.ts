@@ -47,8 +47,12 @@ export const CUSTOM_IDS = {
   // Briefing & Persistent
   BRIEFING_READY: 'ls:briefing_ready',
   CHECK_ROLE: 'ls:check_role',
-  // Roaming (public 25-option dropdown on Dashboard!)
+  // Roaming (3 floor-grouped dropdowns + 1-click STAY button directly on Dashboard!)
   ROAMING_DEST_SELECT: 'ls:roam_dest',
+  ROAMING_DEST_1F: 'ls:roam_dest_1f',
+  ROAMING_DEST_2F: 'ls:roam_dest_2f',
+  ROAMING_DEST_B1F: 'ls:roam_dest_b1f',
+  ROAMING_STAY_BTN: 'ls:roam_stay',
   VIEW_PERSONAL_MAP: 'ls:view_map',
   SPECIAL_ACTION: 'ls:special_action',
   // Ephemeral Devil Action panel & under-map quick controls
@@ -436,44 +440,71 @@ export class DashboardManager {
         ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>
       > = [];
 
-      // Public 25-option dropdown DIRECTLY on Dashboard during ROAMING_STEP (STAY + 24 rooms)
+      // 3 Floor-Grouped Public Dropdowns DIRECTLY on Dashboard during ROAMING_STEP (1F, 2F, B1F)
       if (isStep) {
-        const selectableRooms = getSelectableNodes(map).slice(0, 24);
+        const selectableRooms = getSelectableNodes(map);
         const activeTkpRoomIds = new Set(
           state.corpses
             .filter((c) => c.discovered && c.tkpRevisitActive)
             .map((c) => c.roomId)
         );
         const blackoutSet = new Set(state.activeBlackoutNodeIds);
-        const destMenu = new StringSelectMenuBuilder()
-          .setCustomId(CUSTOM_IDS.ROAMING_DEST_SELECT)
-          .setPlaceholder(`Langkah ${state.step}: Pilih ruangan tujuan (rahasia)`)
-          .addOptions([
-            {
-              label: 'Diam di Tempat',
-              description: 'Tetap di ruangan sekarang (gimmick/tugas lokal otomatis jalan)'.slice(0, 100),
-              value: 'STAY'
-            },
-            ...selectableRooms.map((node) => {
-              const floorTag = node.isOutdoor ? `[${node.floor} Luar]` : `[${node.floor}]`;
-              const prefixes: string[] = [];
-              if (activeTkpRoomIds.has(node.id)) prefixes.push('🔍 TKP');
-              if (blackoutSet.has(node.id)) prefixes.push('⚠️ Blackout');
-              const gimmick = getRoomGimmick(node.id);
-              const detail = gimmick ? gimmick.dropdownHint : node.wing;
-              const prefixStr = prefixes.length > 0 ? `${prefixes.join(' · ')} · ` : '';
-              const desc = `${floorTag} ${prefixStr}${detail}`.slice(0, 100);
-              return {
-                label: node.name,
-                description: desc,
-                value: node.id
-              };
-            })
-          ]);
-        components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(destMenu));
+
+        const toRoomOption = (node: (typeof selectableRooms)[number]) => {
+          const floorTag = node.isOutdoor ? `[Luar]` : `[${node.floor}]`;
+          const prefixes: string[] = [];
+          if (activeTkpRoomIds.has(node.id)) prefixes.push('🔍 TKP');
+          if (blackoutSet.has(node.id)) prefixes.push('⚠️ Blackout');
+          const gimmick = getRoomGimmick(node.id);
+          const detail = gimmick ? gimmick.dropdownHint : node.wing;
+          const prefixStr = prefixes.length > 0 ? `${prefixes.join(' · ')} · ` : '';
+          return {
+            label: node.name,
+            description: `${floorTag} ${prefixStr}${detail}`.slice(0, 100),
+            value: node.id
+          };
+        };
+
+        const rooms1F = selectableRooms
+          .filter((n) => n.floor === '1F')
+          .sort((a, b) => Number(Boolean(a.isOutdoor)) - Number(Boolean(b.isOutdoor)));
+        const rooms2F = selectableRooms.filter((n) => n.floor === '2F');
+        const roomsB1F = selectableRooms.filter((n) => n.floor === 'B1F');
+
+        const floorMenus: Array<{ customId: string; placeholder: string; rooms: typeof selectableRooms }> = [
+          {
+            customId: CUSTOM_IDS.ROAMING_DEST_1F,
+            placeholder: `Langkah ${state.step} · 🏢 Lantai 1 & Halaman (${rooms1F.length} ruang)`,
+            rooms: rooms1F
+          },
+          {
+            customId: CUSTOM_IDS.ROAMING_DEST_2F,
+            placeholder: `Langkah ${state.step} · 🏛️ Lantai 2 (${rooms2F.length} ruang)`,
+            rooms: rooms2F
+          },
+          {
+            customId: CUSTOM_IDS.ROAMING_DEST_B1F,
+            placeholder: `Langkah ${state.step} · 🕳️ Bawah Tanah B1F (${roomsB1F.length} ruang)`,
+            rooms: roomsB1F
+          }
+        ];
+
+        for (const fm of floorMenus) {
+          if (fm.rooms.length === 0) continue;
+          const menu = new StringSelectMenuBuilder()
+            .setCustomId(fm.customId)
+            .setPlaceholder(fm.placeholder)
+            .addOptions(fm.rooms.slice(0, 25).map(toRoomOption));
+          components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+        }
       }
 
       const btnRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.ROAMING_STAY_BTN)
+          .setLabel('🧍 Diam')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(!isStep),
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.VIEW_PERSONAL_MAP)
           .setLabel(`🗺️ ${theme.ui.buttons.viewMap}`)

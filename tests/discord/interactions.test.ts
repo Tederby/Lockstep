@@ -476,9 +476,10 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     expect(controller.getSession('g1')?.devTest.pacingMode).toBe('auto');
   });
 
-  it('shows gimmick hints (<=100 chars) in ROAMING_DEST_SELECT, Buka Peta label, and inline STEP_* controls', async () => {
+  it('shows 3 floor dropdowns (1F/2F/B1F) with gimmick hints (<=100 chars), 1-click STAY button, Buka Peta label, and inline STEP_* controls', async () => {
     const { controller, guild } = createSetup();
     await controller.openOrResetLobby(guild);
+    await controller.configureDevTest(guild, { enabled: true, targetTotalPlayers: 4 });
     await controller.startMatch(guild);
     await controller.enterRoamingFromBriefingPhase(guild);
     const session = controller.getSession('g1')!;
@@ -488,31 +489,61 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
       state: session.state,
       map: controller.map,
       renderCache: session.renderCache,
-      voiceChannelId: 'vc1'
+      voiceChannelId: 'vc1',
+      devTest: session.devTest
     });
 
-    const destMenuJson = msg.components[0]!.toJSON() as {
-      components: Array<{ custom_id: string; options: Array<{ value: string; description?: string }> }>;
-    };
-    const options = destMenuJson.components[0]!.options;
-    expect(options.length).toBeLessThanOrEqual(25);
-    for (const opt of options) {
+    // 3 floor dropdowns + 1 button row (5/5 buttons) + 1 Dev Test row = exact 5 ActionRows max
+    expect(msg.components).toHaveLength(5);
+
+    const floorMenus = msg.components.slice(0, 3).map(
+      (row) =>
+        (
+          row.toJSON() as {
+            components: Array<{ custom_id: string; options: Array<{ value: string; description?: string }> }>;
+          }
+        ).components[0]!
+    );
+    expect(floorMenus.map((m) => m.custom_id)).toEqual([
+      CUSTOM_IDS.ROAMING_DEST_1F,
+      CUSTOM_IDS.ROAMING_DEST_2F,
+      CUSTOM_IDS.ROAMING_DEST_B1F
+    ]);
+
+    const allOptions = floorMenus.flatMap((m) => m.options);
+    expect(allOptions).toHaveLength(24);
+    for (const opt of allOptions) {
       expect((opt.description ?? '').length).toBeLessThanOrEqual(100);
     }
-    const courtroomOpt = options.find((o) => o.value === 'f1_courtroom');
+    const courtroomOpt = allOptions.find((o) => o.value === 'f1_courtroom');
     expect(courtroomOpt?.description).toContain('Kotak Suara');
 
-    const btnRowJson = msg.components[1]!.toJSON() as {
+    const btnRowJson = msg.components[3]!.toJSON() as {
       components: Array<{ custom_id: string; label?: string }>;
     };
+    expect(btnRowJson.components).toHaveLength(5);
+    expect(btnRowJson.components.find((b) => b.custom_id === CUSTOM_IDS.ROAMING_STAY_BTN)?.label).toBe('🧍 Diam');
     const mapBtn = btnRowJson.components.find((b) => b.custom_id === CUSTOM_IDS.VIEW_PERSONAL_MAP);
     expect(mapBtn?.label).toBe('🗺️ Buka Peta');
 
-    // Good picks f1_courtroom -> inline STEP_GIMMICK_PLAYER select menu
+    // 1-click STAY button uses deferReply(ephemeral) on public dashboard
     const goodId = Object.values(session.state.players).find((p) => p.faction === 'GOOD')!.id;
+    const stayBtn = {
+      guild,
+      customId: CUSTOM_IDS.ROAMING_STAY_BTN,
+      user: { id: goodId },
+      deferReply: vi.fn(async () => undefined),
+      editReply: vi.fn(async () => undefined),
+      deleteReply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(stayBtn, controller);
+    expect(stayBtn.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(session.state.stepIntents[goodId]?.destinationRoomId).toBe('STAY');
+
+    // Good picks f1_courtroom via 1F dropdown -> inline STEP_GIMMICK_PLAYER select menu
     const goodSelect = {
       guild,
-      customId: CUSTOM_IDS.ROAMING_DEST_SELECT,
+      customId: CUSTOM_IDS.ROAMING_DEST_1F,
       user: { id: goodId },
       values: ['f1_courtroom'],
       deferReply: vi.fn(async () => undefined),
@@ -526,11 +557,11 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     };
     expect(goodCompJson.components[0]!.custom_id).toBe(CUSTOM_IDS.STEP_GIMMICK_PLAYER);
 
-    // Devil picks f2_library -> inline STEP_IGNORE_CORPSE button; Good picks f1_courtroom -> STEP_GIMMICK_PLAYER select
+    // Devil picks f2_library via 2F dropdown -> inline STEP_IGNORE_CORPSE button
     const devilId = Object.values(session.state.players).find((p) => p.faction === 'EVIL')!.id;
     const devilSelect = {
       guild,
-      customId: CUSTOM_IDS.ROAMING_DEST_SELECT,
+      customId: CUSTOM_IDS.ROAMING_DEST_2F,
       user: { id: devilId },
       values: ['f2_library'],
       deferReply: vi.fn(async () => undefined),

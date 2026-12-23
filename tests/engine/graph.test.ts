@@ -73,6 +73,21 @@ describe('Authentic 3-Floor Manosaba Graph & Gimmick Integrity (v2)', () => {
       'f2_atelier'
     ]);
     expect(findShortestPath(map, 'f1_courtroom', 'f1_courtroom')).toEqual(['f1_courtroom']);
+    // Outdoor routing goes directly via ext_south_gate (no left detour via removed ext_front_yard)
+    expect(findShortestPath(map, 'ext_fire_room', 'f1_entrance_hall')).toEqual([
+      'ext_fire_room',
+      'ext_guesthouse_yard',
+      'ext_south_gate',
+      'f1_entrance_hall'
+    ]);
+    expect(findShortestPath(map, 'f1_entrance_hall', 'ext_warehouse')).toEqual([
+      'f1_entrance_hall',
+      'ext_south_gate',
+      'ext_west_path',
+      'ext_warehouse'
+    ]);
+    expect(map.nodes.find((n) => n.id === 'f1_ws_corridor')?.selectable).toBe(true);
+    expect(map.nodes.find((n) => n.id === 'ext_front_yard')).toBeUndefined();
   });
 
   it('builds multi-waypoint paths without duplicating junction nodes', () => {
