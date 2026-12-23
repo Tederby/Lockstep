@@ -55,6 +55,17 @@ export function buildSlashCommands() {
     )
     .addSubcommand((sub) =>
       sub
+        .setName('web-url')
+        .setDescription('Ubah URL publik Papan Web (mis. link Cloudflare Tunnel) tanpa restart bot.')
+        .addStringOption((opt) =>
+          opt
+            .setName('url')
+            .setDescription('URL publik aktif, contoh: https://xxxx.trycloudflare.com')
+            .setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
         .setName('dev-test')
         .setDescription('Aktifkan mode Dev Test (Bot AI heuristik + tombol Next Phase manual).')
         .addIntegerOption((opt) =>
@@ -226,6 +237,20 @@ export async function handleLockstepControlCommand(
   if (sub === 'sync-vc') {
     await controller.syncLobbyFromVoice(interaction.guild);
     await interaction.editReply('Daftar pemain Lobby sudah disinkronkan dengan anggota VC saat ini.');
+    return;
+  }
+
+  if (sub === 'web-url') {
+    const rawUrl = interaction.options.getString('url', true);
+    const res = controller.setWebPublicUrl(interaction.guild.id, rawUrl);
+    if (!res.ok || !res.url) {
+      await interaction.editReply(`⚠️ ${res.error ?? 'Gagal mengubah URL Papan Web.'}`);
+      return;
+    }
+    await interaction.editReply(
+      `🌐 URL Papan Web aktif diperbarui ke **${res.url}**.\n` +
+        `Semua tombol **🌐 Buka Papan Web** di <#${binding.dashboardChannelId}> sekarang langsung memakai tautan ini.`
+    );
     return;
   }
 

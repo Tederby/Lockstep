@@ -665,6 +665,27 @@ export async function handleButtonInteraction(
     return;
   }
 
+  if (id === CUSTOM_IDS.OPEN_WEB_BOARD) {
+    const tokenRec = controller.tokenStore.issue(guild.id, interaction.user.id);
+    const baseUrl = controller.getWebPublicUrl(guild.id);
+    const boardUrl = `${baseUrl}/?t=${encodeURIComponent(tokenRec.token)}`;
+    const linkRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setLabel('🌐 Buka Papan Web Pribadimu')
+        .setStyle(ButtonStyle.Link)
+        .setURL(boardUrl)
+    );
+    await interaction.reply({
+      content:
+        `🗺️ **Tautan Papan Web Pribadi** siap dibuka:\n` +
+        `${boardUrl}\n` +
+        `*(Jangan bagikan tautan ini ke pemain lain — tautan terikat ke akun & peranmu untuk sesi ini.)*`,
+      components: [linkRow],
+      flags: MessageFlags.Ephemeral
+    });
+    return;
+  }
+
   if (id === CUSTOM_IDS.TOGGLE_VOICE_SFX) {
     await interaction.deferUpdate();
     await controller.updateLobbySettings(guild, {

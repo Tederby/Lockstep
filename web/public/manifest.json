@@ -1,0 +1,11 @@
+{
+  "name": "Lockstep — Papan Investigasi",
+  "short_name": "Lockstep",
+  "description": "Papan investigasi interaktif mobile-first untuk Lockstep Prison Manor.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#1e1712",
+  "background_color": "#1e1712",
+  "lang": "id"
+}

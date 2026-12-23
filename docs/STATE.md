@@ -1,9 +1,9 @@
 # Lockstep — Current System State (v2)
 
 ## 1. Repository & Tooling Baseline
-- **Git Branch:** `main` (`.agents/`, `dist/`, `tmp-renders/`, `data/`, `node_modules/`, `.env*` ignored via `.gitignore`; `HANDOFF.md` and 6 raw root `.jpg` source images removed).
-- **Runtime & Stack:** Node.js (`v24.15.0`), TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`, `NodeNext` ESM), `discord.js` v14, `@discordjs/voice` (`libsodium-wrappers`, `opusscript`, `@snazzah/davey`, `ffmpeg-static`), `@napi-rs/canvas`, `vitest`, `dotenv`, `tsx`.
-- **NPM Scripts:** `dev`, `start`, `build`, `typecheck`, `test`, `test:watch`, `test:render`, `test:balance`.
+- **Git Branch:** `pwa` (branched from `main` at `f0516ba`; `.agents/`, `dist/`, `web/dist/`, `web/node_modules/`, `tmp-renders/`, `data/`, `node_modules/`, `.env*` ignored via `.gitignore`).
+- **Runtime & Stack:** Node.js (`v24.15.0`), TypeScript (`strict: true`, `noUncheckedIndexedAccess: true`, `NodeNext` ESM), `discord.js` v14, `@discordjs/voice` (`libsodium-wrappers`, `opusscript`, `@snazzah/davey`, `ffmpeg-static`), `@napi-rs/canvas`, `ws`, `vitest`, `dotenv`, `tsx`, and Vite + TypeScript in `web/`.
+- **NPM Scripts:** `dev`, `start`, `build` (`tsc && npm run web:build`), `typecheck`, `web:dev`, `web:build`, `web:typecheck`, `test`, `test:watch`, `test:render`, `test:balance`.
 - **Floorplan Assets (`assets/maps/`):** Uniform `1050×496` textless Manosaba parchment floorplans (`b1f.png`, `1f.png`, `2f.png`).
 
 ## 2. Implemented Modules (v2)
@@ -30,10 +30,15 @@
   - `permissions.ts`, `guildStore.ts`, `setupCommand.ts`, `threadManager.ts`, `voiceManager.ts`, `soundManager.ts`, `personalMapPayload.ts`, `tutorialManager.ts`, `dashboardManager.ts`, `interactions.ts`, `gameController.ts`, `bot.ts`, `src/index.ts`:
     - Single-channel Dashboard (`#papan-kontrol`) with compact inline player lists, 3 floor-grouped public roaming dropdowns (`ROAMING_DEST_1F` 17 rooms, `ROAMING_DEST_2F` 4 rooms, `ROAMING_DEST_B1F` 3 rooms) + 1-click **`🧍 Diam`** (`ROAMING_STAY_BTN`) button (all `deferReply` ephemeral, max 4 rows normal / 5 rows Dev Test) featuring floor/TKP/Blackout/gimmick hints (`<= 100` chars), inline step controls (`STEP_*`) directly on the confirmation ephemeral, auto-pushed personal maps (plus Step-0 initial maps in Briefing/L1, contextual Embed #2 `lockstep-event-card.webp` Personal Event Card when a notable step event occurs, optional `💡 Saran Langkah` tactical block from `stepAdvisor.ts`, and direct under-map **`🗡️ Bunuh`** button/dropdown for eligible Devils), zero-stack ephemeral tracking (`stepEphemerals` & `panelEphemerals` calling `deleteReply()` on stale replies), uniform `returnPrepPauseSeconds` (`10s`) pre-return pause before Forced Return, **`🗺️ Buka Peta`** button, dedicated **`🩸 Aksi Devil`** button (rejects non-Devils ephemerally without leaking identity; houses `Bunuh`, `Buntuti`, `Abaikan Mayat`, Blackout target, Radar, solo-room scent, live teammate plans + `<#evilThreadId>` link), Host-gated `⚙️ Pengaturan Sesi` 5-row dropdown panel, Host-gated `🔊 SFX VC: ON/OFF` & `💡 Saran: ON/OFF` Lobby toggles (`VoiceSoundManager`, 10 cues including `footstep`), ephemeral `Peta Pengamat` view, `🧪 Dev Test` mode (`/lockstep dev-test [players] [role] [pacing]`) with live switchable `Manual`/`Auto` pacing, `📖 Panduan Gimmick` guide, interactive ephemeral **`🎓 Tutorial`** (`tutorialManager.ts`, accessible via Lobby Row 2 button or `/lockstep tutorial` for any guild member without requiring an active session, featuring 4-step Tahanan & Devil tracks with sequentially pre-rendered RAM-cached WebP fixtures, in-place `attachments: []` updates, and per-session nonce reset on reopen), `ClientReady` startup VC auto-unmute sweep, in-game DC tracking (`🔌`), and multi-Devil `Ruang Gelap` thread (`>= 2` Devils total).
 
+- **`src/web/` & `web/` (Hybrid Web Companion Boilerplate)**
+  - `src/web/protocol.ts`, `src/web/tokenStore.ts`, `src/web/timelineProjector.ts`, `src/web/webServer.ts`: Same-process HTTP + WebSocket server (`WEB_PORT` default `3000`, `WEB_PUBLIC_URL`, runtime `/lockstep web-url <url>`), ephemeral `node:crypto` token authentication with guild reset/game-over revocation, 25s Cloudflare Tunnel WS heartbeat, strict zero-leak per-player snapshot & continuous corridor-waypoint playback projection, and per-step Last-Seen Trail markers.
+  - Discord hybrid hooks (`src/discord/dashboardManager.ts`, `src/discord/interactions.ts`, `src/discord/gameController.ts`, `src/discord/setupCommand.ts`, `src/discord/guildStore.ts`, `src/index.ts`): `🌐 Buka Papan Web` button on `#papan-kontrol` (within Discord 5-row / 5-button limits across all phases including Dev Test), ephemeral personal token links, and real-time `GameControllerWebEvent` synchronization so Discord and Web players share the same match seamlessly.
+  - `web/` Vite + TypeScript PWA (`index.html`, `public/manifest.json`, `src/styles/theme.css`, `src/types/protocol.ts`, `src/adapters/{sessionAdapter,wsSessionAdapter,mockSessionAdapter}.ts`, `src/audio/sfx.ts`, `src/board/{graph,gestures,mapRenderer}.ts`, `src/main.ts`): Diegetic Gothic ink-on-parchment `100dvh` board with clickable `roomPolygon`/`roomBounds`, dashed BFS preview, 60fps `requestAnimationFrame` simultaneous playback with stair floor auto-switch, persistent per-step Last-Seen Trail overlay (`↗ Jejak L<n>`), 3-tab Dossier (`Log`, `Tersangka`, `Info`) with personal suspect notes, pinch-zoom/pan + portrait focus, synthesized Web Audio SFX, and standalone `?mock=1` dev preview.
+
 ## 3. Verified Checks & Test Suites
-- **TypeScript Check (`npm run typecheck`):** Passing (`tsc --noEmit`, 0 errors).
-- **Build (`npm run build`):** Passing (`tsc` compiles cleanly to `dist/`).
-- **Unit & Integration Tests (`npm test` — Vitest):** 12 test files, **54/54 passing**:
+- **TypeScript Check (`npm run typecheck` & `npm run web:typecheck`):** Passing (0 errors).
+- **Build (`npm run build`):** Passing (`tsc` → `dist/` and Vite production bundle → `web/dist/`: `index.html` `7.84 kB`, CSS `16.01 kB`, JS `65.12 kB`).
+- **Unit & Integration Tests (`npm test` — Vitest):** 15 test files, **63/63 passing**:
   - `tests/engine/botAi.test.ts` (4 tests)
   - `tests/engine/graph.test.ts` (4 tests)
   - `tests/engine/simulation.test.ts` (6 tests)
@@ -46,6 +51,9 @@
   - `tests/discord/tutorialManager.test.ts` (4 tests)
   - `tests/discord/gameController.test.ts` (6 tests)
   - `tests/discord/interactions.test.ts` (14 tests)
+  - `tests/web/tokenStore.test.ts` (4 tests)
+  - `tests/web/timelineProjector.test.ts` (3 tests)
+  - `tests/web/webDiscordIntegration.test.ts` (2 tests)
 - **Visual Render Harness (`npm run test:render`):** Passing and visually inspected via `read_file` across standard outputs + 9 multi-scenario stress renders (Diegetic Gothic quality, tight PFP+name coupling, overlapping implicit silhouettes, teardrop `Akhir`/`Diam` pins, Step-0 `R. Sidang` roster, clean exterior & corridor paths, well under `450 KB` map / `100 KB` card budgets):
   - `public.webp`: `77.8 KB`
   - `good_player.webp`: `83.1 KB`
@@ -61,7 +69,8 @@
   - 10 players (2 Devil): `2.96` Explicit/Step (`8.25`/Cycle), `1.26` Door-Count/Cycle, `2.81` Wall-Audio/Cycle, `87.4%` Killer Seen (Kill-Step), `98.2%` Kill Success, `13.69 / 24` Safe Alibi/Step.
 
 ## 4. Active Engineering Invariants
-- `src/engine/` imports zero Discord, canvas, filesystem, or environment dependencies.
+- `src/engine/` imports zero Discord, canvas, WebSocket/HTTP, filesystem, or environment dependencies.
+- Web Companion payloads never broadcast raw `GameState` or hidden player coordinates; every snapshot and playback timeline passes through `src/web/timelineProjector.ts`.
 - All WebP folios, Event Cards, and avatars are pre-rendered/pre-fetched into RAM outside Discord button/menu handlers.
 - Visual rendering strictly enforces `.agents/rules/visual-style.md`.
 - Living documentation records verified current state and completed changes only.

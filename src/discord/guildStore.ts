@@ -8,6 +8,7 @@ export interface GuildBinding {
   dashboardChannelId: string;
   memberRoleId?: string;
   dashboardMessageId?: string;
+  webPublicUrl?: string;
 }
 
 type GuildStoreData = Record<string, GuildBinding>;

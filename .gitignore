@@ -4,6 +4,8 @@
 # Dependencies & Build
 node_modules/
 dist/
+web/node_modules/
+web/dist/
 
 # Environment & Local Runtime Data
 .env

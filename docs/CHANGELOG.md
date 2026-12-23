@@ -1,5 +1,22 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Hybrid Web Companion Boilerplate (`pwa` Branch: `src/web/` + `web/`)
+- **Backend Web Companion Bridge (`src/web/protocol.ts`, `src/web/tokenStore.ts`, `src/web/timelineProjector.ts`, `src/web/webServer.ts`):**
+  - Added strongly typed WebSocket protocol (`SESSION_SNAPSHOT`, `PHASE_CHANGED`, `STEP_PLAYBACK_TIMELINE`, `STEP_FINALIZED`, `PONG`, `ERROR`; `SUBMIT_STEP_INTENT`, `CAST_VOTE`, `TOGGLE_BRIEFING_READY`, `PING`).
+  - Added in-memory `WebTokenStore` using `node:crypto` random tokens with TTL validation and automatic per-guild revocation on lobby reset / game over.
+  - Added pure anti-cheat `projectSessionSnapshot()` and `projectStepForPlayer()` emitting only legally detected continuous corridor-waypoint visibility spans (`explicit`, anonymous `door`, acoustic `wall`), stripping identity fields from non-explicit detections, omitting hidden actors completely, isolating Devil intel to `role === 'devil'`, and computing per-step Last-Seen Trail markers `(x, y, floor, dirX, dirY, nextRoomLabel)`.
+  - Added same-port Node `http` + `ws` server (`LockstepWebServer`) serving `web/dist/`, cached `/assets/maps/*`, `/api/map`, `/api/health`, and `WS /ws?t=<token>` with 25s ping/pong heartbeats for zero-CORS Cloudflare Tunnel hosting (`WEB_PORT`, `WEB_PUBLIC_URL`).
+- **Discord Hybrid Integration (`src/discord/dashboardManager.ts`, `src/discord/interactions.ts`, `src/discord/gameController.ts`, `src/discord/setupCommand.ts`, `src/discord/guildStore.ts`, `src/index.ts`):**
+  - Mounted `🌐 Buka Papan Web` (`CUSTOM_IDS.OPEN_WEB_BOARD`) on `#papan-kontrol` across Lobby & active phases while staying within Discord's 5-row / 5-button limits (including Dev Test), minting ephemeral personal token links.
+  - Added Host/Admin `/lockstep web-url <url>` subcommand for runtime Cloudflare Tunnel URL updates persisted in `GuildStore`.
+  - Wired `GameController` web event hooks (`onWebEvent`, `submitWebStepIntent`, `submitWebVote`, `toggleWebBriefingReady`) and started/stopped `LockstepWebServer` cleanly alongside the Discord client in `src/index.ts`.
+- **Mobile-First Interactive PWA Frontend (`web/`):**
+  - Scaffolded Vite + TypeScript frontend (`web/index.html`, `web/public/manifest.json`, `web/src/styles/theme.css`, `web/src/adapters/*`, `web/src/board/*`, `web/src/audio/sfx.ts`, `web/src/main.ts`) in Diegetic Gothic Investigation ink-on-parchment aesthetic (`100dvh` lock, desktop 2-column + mobile slide-up 3-tab Dossier `Log | Tersangka | Info` with personal suspect notes).
+  - Implemented `ClientSessionAdapter` (`WebSocketSessionAdapter` + standalone `?mock=1` `MockSessionAdapter`), clickable `roomPolygon`/`roomBounds` tap-to-move BFS preview, 60fps `requestAnimationFrame` simultaneous playback with automatic stair floor-switching, persistent per-step Last-Seen Trail overlay (`↗ Jejak L<n>`), pan/pinch-zoom gestures, and synthesized Web Audio SFX.
+  - Added root `package.json` scripts (`web:dev`, `web:build`, `web:typecheck`, updated `build`) and `.env.example` / `.gitignore` entries.
+- **Verification & Tests (`tests/web/tokenStore.test.ts`, `tests/web/timelineProjector.test.ts`, `tests/web/webDiscordIntegration.test.ts`):**
+  - `npm run typecheck`, `npm run build` (`dist/` + `web/dist/`), and `npm test` (**15 suites, 63/63 passing**) verified cleanly.
+
 ## 2026-12-23 — Explicit & Implicit Clue Deduplication, Hub Stagger Guard & Canvas Polish
 - **Encounter & Directional Clue Engine Fixes (`src/engine/simulation.ts`, `src/engine/intel.ts`):**
   - Fixed duplicate explicit encounters (`same_node` + `final_room`) when two players met in their shared `endRoomId` before `maxTick` (and suppressed spurious mid-loop `f1_courtroom` arrivals during Forced Return).

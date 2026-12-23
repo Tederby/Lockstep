@@ -73,7 +73,9 @@ export const CUSTOM_IDS = {
   STEP_GIMMICK_ROOM: 'ls:step_gimmick_room',
   // Day / Vote controls
   VOTE_PANEL: 'ls:vote_panel',
-  VOTE_SELECT: 'ls:vote_select'
+  VOTE_SELECT: 'ls:vote_select',
+  // Hybrid Web Companion board launcher
+  OPEN_WEB_BOARD: 'ls:open_web_board'
 } as const;
 
 export interface DashboardRenderPayload {
@@ -133,10 +135,19 @@ export class DashboardManager {
     const timerLine = phaseEndsAtUnix && !isManualDevTest ? `⏳ Berakhir <t:${phaseEndsAtUnix}:R>` : '';
     const formatBotTag = (isBotAi?: boolean): string => (isBotAi ? '🤖 ' : '');
 
-    const buildDevTestControlRow = (): ActionRowBuilder<ButtonBuilder> | null => {
-      if (!devTest?.enabled) return null;
+    const buildWebBoardButton = (): ButtonBuilder =>
+      new ButtonBuilder()
+        .setCustomId(CUSTOM_IDS.OPEN_WEB_BOARD)
+        .setLabel('🌐 Buka Papan Web')
+        .setStyle(ButtonStyle.Primary);
+
+    const buildDevTestControlRow = (includeWebBoard = false): ActionRowBuilder<ButtonBuilder> | null => {
+      if (!devTest?.enabled) {
+        if (!includeWebBoard) return null;
+        return new ActionRowBuilder<ButtonBuilder>().addComponents(buildWebBoardButton());
+      }
       const isAuto = devTest.pacingMode === 'auto';
-      return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.DEV_NEXT_PHASE)
           .setLabel(`⏭️ ${theme.ui.buttons.nextPhase}`)
@@ -146,6 +157,10 @@ export class DashboardManager {
           .setLabel(isAuto ? '⚡ Pacing: Auto' : '⏱️ Pacing: Manual')
           .setStyle(isAuto ? ButtonStyle.Success : ButtonStyle.Secondary)
       );
+      if (includeWebBoard) {
+        row.addComponents(buildWebBoardButton());
+      }
+      return row;
     };
 
     // 1. LOBBY
@@ -238,7 +253,8 @@ export class DashboardManager {
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.TOGGLE_SPECTATOR)
           .setLabel(theme.ui.buttons.toggleSpectator)
-          .setStyle(ButtonStyle.Secondary)
+          .setStyle(ButtonStyle.Secondary),
+        buildWebBoardButton()
       );
 
       const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -380,7 +396,7 @@ export class DashboardManager {
           .setStyle(ButtonStyle.Secondary)
       );
       const components = [row];
-      const devRow = buildDevTestControlRow();
+      const devRow = buildDevTestControlRow(true);
       if (devRow) components.push(devRow);
 
       return { embeds: [embed], components, files };
@@ -529,7 +545,7 @@ export class DashboardManager {
           .setStyle(ButtonStyle.Secondary)
       );
       components.push(btnRow);
-      const devRow = buildDevTestControlRow();
+      const devRow = buildDevTestControlRow(true);
       if (devRow) components.push(devRow);
 
       return { embeds: [embed], components, files };
@@ -576,7 +592,8 @@ export class DashboardManager {
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
           .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
-          .setStyle(ButtonStyle.Secondary)
+          .setStyle(ButtonStyle.Secondary),
+        buildWebBoardButton()
       );
       const components = [row];
       const devRow = buildDevTestControlRow();
@@ -677,7 +694,8 @@ export class DashboardManager {
       new ButtonBuilder()
         .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
         .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
-        .setStyle(ButtonStyle.Secondary)
+        .setStyle(ButtonStyle.Secondary),
+      buildWebBoardButton()
     );
     const components = [row];
     const devRow = buildDevTestControlRow();

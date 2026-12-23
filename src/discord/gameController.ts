@@ -51,8 +51,10 @@ import type {
   GameState,
   MapDefinition,
   RoleId,
-  StepIntent
+  StepIntent,
+  StepSimulationResult
 } from '../engine/types.js';
+import { WebTokenStore } from '../web/tokenStore.js';
 import { AvatarCache } from '../renderer/avatarCache.js';
 import { RoundRenderCache } from '../renderer/cache.js';
 import type { DashboardManager } from './dashboardManager.js';
@@ -115,10 +117,20 @@ export interface GuildSession {
   refreshWaiters: Array<() => void>;
 }
 
+export type GameControllerWebEvent =
+  | { type: 'SESSION_RESET'; guildId: string }
+  | { type: 'SESSION_UPDATED'; guildId: string }
+  | { type: 'PHASE_CHANGED'; guildId: string }
+  | { type: 'STEP_RESOLVED'; guildId: string; stepResult: StepSimulationResult }
+  | { type: 'GAME_OVER'; guildId: string };
+
 export class GameController {
   public readonly map: MapDefinition;
   public readonly tutorial: TutorialManager;
+  public readonly tokenStore: WebTokenStore;
   private readonly sessions = new Map<string, GuildSession>();
+  private readonly guildCache = new Map<string, Guild>();
+  private readonly webEventListeners = new Set<(event: GameControllerWebEvent) => void>();
   private onGameOverCallback?: (guildId: string, result: GameResult) => void;
 
   constructor(
@@ -126,10 +138,140 @@ export class GameController {
     private readonly dashboard: DashboardManager,
     private readonly voice: VoiceManager,
     private readonly threads: PrivateThreadManager,
-    private readonly sound?: VoiceSoundManager
+    private readonly sound?: VoiceSoundManager,
+    tokenStore?: WebTokenStore
   ) {
     this.map = loadDefaultMap();
     this.tutorial = new TutorialManager(this.map);
+    this.tokenStore = tokenStore ?? new WebTokenStore();
+  }
+
+  public onWebEvent(cb: (event: GameControllerWebEvent) => void): () => void {
+    this.webEventListeners.add(cb);
+    return () => {
+      this.webEventListeners.delete(cb);
+    };
+  }
+
+  private emitWebEvent(event: GameControllerWebEvent): void {
+    for (const listener of this.webEventListeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.error('[web] Event listener error:', err);
+      }
+    }
+  }
+
+  public getWebPublicUrl(guildId: string): string {
+    const guildOverride = this.store.get(guildId)?.webPublicUrl;
+    const envUrl = process.env['WEB_PUBLIC_URL'];
+    const fallbackPort = process.env['WEB_PORT'] ?? '3000';
+    const raw = (guildOverride || envUrl || `http://localhost:${fallbackPort}`).trim();
+    return raw.replace(/\/+$/, '');
+  }
+
+  public setWebPublicUrl(guildId: string, rawUrl: string): { ok: boolean; url?: string; error?: string } {
+    const trimmed = rawUrl.trim().replace(/\/+$/, '');
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return {
+        ok: false,
+        error: 'URL tidak valid. Gunakan format `https://xxxx.trycloudflare.com` atau `http://localhost:3000`.'
+      };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'URL harus diawali `http://` atau `https://`.' };
+    }
+    this.store.patch(guildId, { webPublicUrl: trimmed });
+    return { ok: true, url: trimmed };
+  }
+
+  public async submitWebStepIntent(
+    guildId: string,
+    playerId: string,
+    payload: {
+      destinationRoomId: string;
+      killTargetId?: string;
+      stalkTargetId?: string;
+      ignoreCorpse?: boolean;
+      gimmickTargetPlayerId?: string;
+      gimmickTargetRoomId?: string;
+    }
+  ): Promise<{ ok: boolean; error?: string; stepResolved?: boolean }> {
+    const guild = this.guildCache.get(guildId);
+    const session = this.sessions.get(guildId);
+    if (!guild || !session) {
+      return { ok: false, error: 'Sesi belum aktif.' };
+    }
+    const player = session.state.players[playerId];
+    if (!player || !player.alive || player.spectator) {
+      return { ok: false, error: 'Hanya pemain hidup yang bisa menentukan langkah.' };
+    }
+
+    if (session.state.phase === 'ROAMING_PAUSE') {
+      if (player.faction === 'EVIL' && payload.killTargetId !== undefined) {
+        const ok = await this.setDevilKillTarget(guild, playerId, payload.killTargetId || undefined);
+        return ok ? { ok: true, stepResolved: false } : { ok: false, error: 'Target kill tidak valid.' };
+      }
+      return { ok: false, error: 'Langkah sedang jeda.' };
+    }
+
+    if (session.state.phase !== 'ROAMING_STEP') {
+      return { ok: false, error: 'Pemilihan langkah hanya aktif saat fase Roaming.' };
+    }
+
+    const draft = this.getOrCreateDraft(guildId, playerId);
+    if (!draft) {
+      return { ok: false, error: 'Draft langkah tidak tersedia.' };
+    }
+
+    if (player.faction === 'EVIL') {
+      if (payload.killTargetId !== undefined) {
+        draft.killTargetId = payload.killTargetId || undefined;
+      }
+      if (payload.ignoreCorpse !== undefined) {
+        draft.ignoreCorpse = payload.ignoreCorpse;
+      }
+      if (payload.gimmickTargetRoomId !== undefined) {
+        draft.gimmickTargetRoomId = payload.gimmickTargetRoomId || undefined;
+      }
+      if (payload.stalkTargetId) {
+        const res = await this.submitDevilStalkChoice(guild, playerId, payload.stalkTargetId);
+        return res.ok ? res : { ok: false, error: 'Tidak dapat mengunci Buntuti.' };
+      }
+    } else if (payload.gimmickTargetPlayerId !== undefined) {
+      draft.gimmickTargetPlayerId = payload.gimmickTargetPlayerId || undefined;
+    }
+
+    const res = await this.submitRoamingChoice(guild, playerId, payload.destinationRoomId);
+    return res.ok ? res : { ok: false, error: 'Tujuan langkah tidak valid.' };
+  }
+
+  public async submitWebVote(
+    guildId: string,
+    voterId: string,
+    targetId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const guild = this.guildCache.get(guildId);
+    if (!guild) return { ok: false, error: 'Sesi belum aktif.' };
+    const res = await this.registerDayVote(guild, voterId, targetId);
+    return res.ok ? { ok: true } : { ok: false, error: 'Voting tidak tersedia saat ini.' };
+  }
+
+  public async toggleWebBriefingReady(
+    guildId: string,
+    playerId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const guild = this.guildCache.get(guildId);
+    const session = this.sessions.get(guildId);
+    if (!guild || !session || session.state.phase !== 'BRIEFING_MEETING') {
+      return { ok: false, error: 'Fase briefing tidak aktif.' };
+    }
+    await this.toggleBriefingReady(guild, playerId);
+    return { ok: true };
   }
 
   private playPhaseSfx(guildId: string, session: GuildSession, cue: SfxCue): void {
@@ -330,6 +472,7 @@ export class GameController {
   }
 
   public async refreshDashboard(guild: Guild): Promise<void> {
+    this.guildCache.set(guild.id, guild);
     const binding = this.store.get(guild.id);
     const session = this.sessions.get(guild.id);
     if (!binding || !session) return;
@@ -368,8 +511,12 @@ export class GameController {
   }
 
   public async openOrResetLobby(guild: Guild): Promise<void> {
+    this.guildCache.set(guild.id, guild);
     const binding = this.store.get(guild.id);
     if (!binding) return;
+
+    this.tokenStore.revokeGuild(guild.id);
+    this.emitWebEvent({ type: 'SESSION_RESET', guildId: guild.id });
 
     const existing = this.sessions.get(guild.id);
     if (existing) {
@@ -479,6 +626,7 @@ export class GameController {
     }
     this.syncDevTestBots(session);
     await this.refreshDashboard(guild);
+    this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
   }
 
   public async handleVoiceStateUpdate(oldState: VoiceState, newState: VoiceState): Promise<void> {
@@ -594,6 +742,7 @@ export class GameController {
 
     this.syncDevTestBots(session);
     await this.refreshDashboard(guild);
+    this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
   }
 
   public async startMatch(guild: Guild): Promise<{ ok: boolean; error?: string }> {
@@ -688,6 +837,7 @@ export class GameController {
     }
 
     await this.refreshDashboard(guild);
+    this.emitWebEvent({ type: 'PHASE_CHANGED', guildId: guild.id });
     return { ok: true };
   }
 
@@ -701,6 +851,7 @@ export class GameController {
       return;
     }
     await this.refreshDashboard(guild);
+    this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
   }
 
   public async enterRoamingFromBriefingPhase(guild: Guild): Promise<void> {
@@ -723,6 +874,7 @@ export class GameController {
       this.playPhaseSfx(guild.id, session, 'roaming_start');
       this.scheduleRoamingStepTimer(guild, session);
       await this.refreshDashboard(guild);
+      this.emitWebEvent({ type: 'PHASE_CHANGED', guildId: guild.id });
     } finally {
       session.transitioning = false;
     }
@@ -787,6 +939,7 @@ export class GameController {
 
     if (session.state.phase === 'ROAMING_PAUSE') {
       session.state = submitPreReturnKillIntent(session.state, devilId, targetId, this.map);
+      this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
       return true;
     }
 
@@ -809,6 +962,7 @@ export class GameController {
           this.map
         );
       }
+      this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
       return true;
     }
 
@@ -865,6 +1019,7 @@ export class GameController {
     }
 
     await this.refreshDashboard(guild);
+    this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
     return { ok: true, stepResolved: false };
   }
 
@@ -918,6 +1073,7 @@ export class GameController {
     }
 
     await this.refreshDashboard(guild);
+    this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
     return { ok: true, stepResolved: false };
   }
 
@@ -997,6 +1153,7 @@ export class GameController {
         this.schedulePhaseTimer(guild, session);
       }
       await this.refreshDashboard(guild);
+      this.emitWebEvent({ type: 'STEP_RESOLVED', guildId: guild.id, stepResult });
     } finally {
       session.transitioning = false;
     }
@@ -1037,6 +1194,7 @@ export class GameController {
         this.playPhaseSfx(guild.id, session, 'roaming_step');
         this.scheduleRoamingStepTimer(guild, session);
         await this.refreshDashboard(guild);
+        this.emitWebEvent({ type: 'PHASE_CHANGED', guildId: guild.id });
         return;
       }
 
@@ -1093,6 +1251,14 @@ export class GameController {
         this.schedulePhaseTimer(guild, session);
       }
       await this.refreshDashboard(guild);
+      if (cycleReport) {
+        this.emitWebEvent({
+          type: 'STEP_RESOLVED',
+          guildId: guild.id,
+          stepResult: cycleReport.forcedReturnResult
+        });
+      }
+      this.emitWebEvent({ type: 'PHASE_CHANGED', guildId: guild.id });
     } finally {
       session.transitioning = false;
     }
@@ -1110,6 +1276,7 @@ export class GameController {
       this.schedulePhaseTimer(guild, session);
     }
     await this.refreshDashboard(guild);
+    this.emitWebEvent({ type: 'PHASE_CHANGED', guildId: guild.id });
   }
 
   public async registerDayVote(
@@ -1149,6 +1316,7 @@ export class GameController {
       }
 
       await this.refreshDashboard(guild);
+      this.emitWebEvent({ type: 'SESSION_UPDATED', guildId: guild.id });
       return { ok: true, majorityReached: effectiveMajority };
     } catch {
       return { ok: false, majorityReached: false };
@@ -1202,6 +1370,7 @@ export class GameController {
         this.schedulePhaseTimer(guild, session);
       }
       await this.refreshDashboard(guild);
+      this.emitWebEvent({ type: 'PHASE_CHANGED', guildId: guild.id });
     } finally {
       session.transitioning = false;
     }
@@ -1310,6 +1479,7 @@ export class GameController {
       this.playPhaseSfx(guild.id, session, 'roaming_start');
       this.scheduleRoamingStepTimer(guild, session);
       await this.refreshDashboard(guild);
+      this.emitWebEvent({ type: 'PHASE_CHANGED', guildId: guild.id });
     } finally {
       session.transitioning = false;
     }
@@ -1343,6 +1513,9 @@ export class GameController {
     await this.voice.unmuteAllInChannel(guild, voiceChannelId);
     await this.threads.archiveAndReset(guild.id);
     await this.refreshDashboard(guild);
+
+    this.emitWebEvent({ type: 'GAME_OVER', guildId: guild.id });
+    this.tokenStore.revokeGuild(guild.id);
 
     if (session.state.result && this.onGameOverCallback) {
       this.onGameOverCallback(guild.id, session.state.result);
