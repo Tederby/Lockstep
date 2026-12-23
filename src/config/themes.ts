@@ -43,6 +43,7 @@ export interface ThemeDefinition {
       devTest: string;
       nextPhase: string;
       gimmickGuide: string;
+      tutorial: string;
     };
     normalTaskTemplates: TaskTemplate[];
     highRiskTaskTemplates: TaskTemplate[];
@@ -105,7 +106,8 @@ export const THEMES: Record<string, ThemeDefinition> = {
         sessionSettings: 'Pengaturan Sesi',
         devTest: 'Dev Test',
         nextPhase: 'Next Phase',
-        gimmickGuide: 'Panduan Gimmick'
+        gimmickGuide: 'Panduan Gimmick',
+        tutorial: 'Tutorial'
       },
       normalTaskTemplates: [
         { title: 'Kalibrasi Sekring', description: 'Periksa panel daya agar lampu koridor tetap stabil.' },
@@ -175,7 +177,8 @@ export const THEMES: Record<string, ThemeDefinition> = {
         sessionSettings: 'Pengaturan Sesi',
         devTest: 'Dev Test',
         nextPhase: 'Next Phase',
-        gimmickGuide: 'Panduan Gimmick'
+        gimmickGuide: 'Panduan Gimmick',
+        tutorial: 'Tutorial'
       },
       normalTaskTemplates: [
         { title: 'Reset Generator', description: 'Stabilkan tegangan cadangan bangsal.' },

@@ -37,7 +37,7 @@ lockstep/
   - `eventCards.ts`: Renders compact `760×340` Diegetic parchment WebP Event Cards (`renderBriefingCard`, `renderCorpseEventCard`, `renderVoteVerdictCard`, `renderGameOverCard`) using font-independent vector wax-seal emblems (`drawSealEmblem`).
   - `cache.ts`: `RoundRenderCache` renders sequentially (preventing Windows native `@napi-rs/canvas` threadpool crashes under concurrent WebP encodes) and stores `publicBuffer`, `spectatorBuffer` (single shared omniscient folio per step), `eventCardBuffer`, Step-0 initial Task/Radar maps (`preRenderInitialCycleMaps`), and per-player WebP `Buffer`s in RAM (`< 450 KB` folios, `< 100 KB` event cards).
 - **`src/discord/` & `src/index.ts`**
-  - Single-Message Dashboard (`dashboardManager.ts`), ephemeral/public interaction routing (`interactions.ts`), shared pre-rendered map payload builder (`personalMapPayload.ts`), v2 phase orchestration & Host/DC management (`gameController.ts`), dynamic `memberRoleId`/`@everyone` overwrites (`permissions.ts`), guild binding persistence (`guildStore.ts`), slash commands (`setupCommand.ts`), Private Threads (`threadManager.ts`), VC mute sync (`voiceManager.ts`), non-blocking VC phase SFX (`soundManager.ts`), and gateway bootstrap (`bot.ts`).
+  - Single-Message Dashboard (`dashboardManager.ts`), ephemeral/public interaction routing (`interactions.ts`), shared pre-rendered map payload builder (`personalMapPayload.ts`), interactive ephemeral tutorial (`tutorialManager.ts`), v2 phase orchestration & Host/DC management (`gameController.ts`), dynamic `memberRoleId`/`@everyone` overwrites (`permissions.ts`), guild binding persistence (`guildStore.ts`), slash commands (`setupCommand.ts`), Private Threads (`threadManager.ts`), VC mute sync (`voiceManager.ts`), non-blocking VC phase SFX (`soundManager.ts`), and gateway bootstrap (`bot.ts`).
 
 ## 3. Single-Channel Dashboard, Latency & Recovery Invariants
 
@@ -49,8 +49,9 @@ lockstep/
   - `BRIEFING_READY` and `VOTE_SELECT` call `interaction.deferUpdate()` before running transitions.
   - `VIEW_PERSONAL_MAP` strictly reads pre-rendered WebP buffers from `RoundRenderCache`.
   - `GameController.refreshDashboard()` coalesces and serializes concurrent edits per guild while `session.transitioning` blocks racing mutations.
-- **Host Authorization & VC Recovery:**
+- **Host Authorization, Open Tutorial & VC Recovery:**
   - `/lockstep` (`lobby`, `stop`, `sync-vc`, `dev-test`) and Lobby config/start/reset/`Dev Test`/`Next Phase` buttons require **Lobby Host** (preferring human active players over `isBotAi`) or `ManageChannels`/`ManageGuild`.
+  - `/lockstep tutorial`, `TUTORIAL_START` (`🎓 Tutorial` on Lobby Row 2), and `ls:tut_*` interactions bypass `GuildSession` and Host/Admin guards so any guild member can run the interactive tutorial anytime; `TutorialManager` caches 5 sequentially rendered WebP fixtures in RAM and isolates each ephemeral via a per-session `nonce` (reopen always resets to Step 0; updates pass `attachments: []` to swap/clear images cleanly).
   - `Events.ClientReady` runs `sweepStartupVoiceUnmute()` across all persisted guild bindings in `data/guilds.json` so unexpected restarts never leave VC participants permanently Server-Muted.
   - Active in-game VC disconnects are tracked via `disconnectedPlayerIds` (marked `🔌` on the Dashboard) and mute state is resynced on rejoin.
 - **Dev Test Mode & Virtual Bot AI Safety:**

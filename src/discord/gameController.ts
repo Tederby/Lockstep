@@ -59,6 +59,7 @@ import type { GuildStore } from './guildStore.js';
 import { buildPersonalMapPayload } from './personalMapPayload.js';
 import type { SfxCue, VoiceSoundManager } from './soundManager.js';
 import type { PrivateThreadManager } from './threadManager.js';
+import { TutorialManager } from './tutorialManager.js';
 import type { VoiceManager } from './voiceManager.js';
 
 export type DevTestRoleOverride = 'random' | 'civilian' | 'devil';
@@ -115,6 +116,7 @@ export interface GuildSession {
 
 export class GameController {
   public readonly map: MapDefinition;
+  public readonly tutorial: TutorialManager;
   private readonly sessions = new Map<string, GuildSession>();
   private onGameOverCallback?: (guildId: string, result: GameResult) => void;
 
@@ -126,6 +128,7 @@ export class GameController {
     private readonly sound?: VoiceSoundManager
   ) {
     this.map = loadDefaultMap();
+    this.tutorial = new TutorialManager(this.map);
   }
 
   private playPhaseSfx(guildId: string, session: GuildSession, cue: SfxCue): void {

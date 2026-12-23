@@ -1,5 +1,17 @@
 # Lockstep — Changelog
 
+## 2026-12-23 — Interactive Ephemeral Tutorial (Tahanan & Devil)
+- **Tutorial Manager & Sequential RAM Fixtures (`src/discord/tutorialManager.ts`):**
+  - Added `TutorialManager` with in-memory per-user session state (`${guildId}:${userId}`), TTL pruning, and fresh per-session `nonce` generation so reopening or dismissing always resets to Step 0 and rejects clicks from older messages.
+  - Implemented two interactive 4-step role tracks (**🛡️ Latihan Tahanan** and **🩸 Latihan Devil**) using real buttons, real `StringSelectMenu` dropdowns with `gimmicks.ts` `dropdownHint` copy, in-place `deferUpdate()` + `editReply({ ..., attachments: [] })` coaching/progression, and 5 sequentially rendered RAM-cached WebP map fixtures (`goodStep0`, `goodStep2`, `goodStep3`, `evilStep0`, `evilStep2`) via `renderGoodPersonalMap`, `renderEvilTacticalMap`, and `renderPublicMap`.
+- **Lobby Button, Slash Command & Session-Free Routing (`src/config/themes.ts`, `src/discord/dashboardManager.ts`, `src/discord/gameController.ts`, `src/discord/setupCommand.ts`, `src/discord/interactions.ts`):**
+  - Added `tutorial` button copy in both themes and mounted `🎓 Tutorial` (`CUSTOM_IDS.TUTORIAL_START`) on Lobby Row 2.
+  - Added `/lockstep tutorial` subcommand exempt from guild-binding and Host/Admin checks so any guild member can launch the tutorial anytime.
+  - Routed `CUSTOM_IDS.TUTORIAL_START` and `ls:tut_*` interactions before `if (!session)` guards in `handleButtonInteraction` and `handleSelectMenuInteraction`.
+- **Verification & Tests (`tests/discord/tutorialManager.test.ts`, `tests/discord/interactions.test.ts`):**
+  - Added full Track A & Track B progression/coaching tests, stale-nonce reset tests, sequential WebP fixture tests (`< 450 KB`), and session-free `/lockstep tutorial` integration tests.
+  - `npm run typecheck`, `npm run build`, `npm test` (**11 suites, 46/46 passing**), and `npm run test:render` all passing.
+
 ## 2026-12-23 — Devil Rework: Tick-0 Same-Room Kill, 1-Step Pure-Movement Stalk, Pre-Return Window & Native Canvas Stability Fix
 - **Pure Engine Rework (`src/engine/types.ts`, `src/config/defaults.ts`, `src/engine/simulation.ts`, `src/engine/intel.ts`, `src/engine/gameState.ts`, `src/engine/botAi.ts`, `src/engine/balanceSim.ts`):**
   - Replaced `ambush`/`stalk` auto-kill modes with **Tick-0 same-room kill (`killTargetId`)** + **1-step pure-movement Stalk (`stalkTargetId`, active from Step 1, resets every step, no auto-kill)**.

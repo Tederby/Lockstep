@@ -40,6 +40,7 @@ export const CUSTOM_IDS = {
   DEV_NEXT_PHASE: 'ls:dev_next_phase',
   DEV_PACING_TOGGLE: 'ls:dev_pacing',
   GIMMICK_GUIDE: 'ls:gimmick_guide',
+  TUTORIAL_START: 'ls:tut_start',
   TOGGLE_VOICE_SFX: 'ls:toggle_sfx',
   RESET_LOBBY: 'ls:reset_lobby',
   // Briefing & Persistent
@@ -243,6 +244,10 @@ export class DashboardManager {
         new ButtonBuilder()
           .setCustomId(CUSTOM_IDS.GIMMICK_GUIDE)
           .setLabel(`📖 ${theme.ui.buttons.gimmickGuide}`)
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId(CUSTOM_IDS.TUTORIAL_START)
+          .setLabel(`🎓 ${theme.ui.buttons.tutorial}`)
           .setStyle(ButtonStyle.Secondary)
       );
 

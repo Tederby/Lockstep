@@ -3,6 +3,7 @@ import {
   ChannelType,
   MessageFlags,
   type ButtonInteraction,
+  type ChatInputCommandInteraction,
   type Guild,
   type StringSelectMenuInteraction
 } from 'discord.js';
@@ -12,6 +13,11 @@ import {
   handleButtonInteraction,
   handleSelectMenuInteraction
 } from '../../src/discord/interactions.js';
+import {
+  buildSlashCommands,
+  handleLockstepControlCommand
+} from '../../src/discord/setupCommand.js';
+import { encodeTutorialId } from '../../src/discord/tutorialManager.js';
 import type { GuildStore } from '../../src/discord/guildStore.js';
 import type { VoiceManager } from '../../src/discord/voiceManager.js';
 import type { PrivateThreadManager } from '../../src/discord/threadManager.js';
@@ -550,5 +556,84 @@ describe('Discord v2 Interactions (Public Dropdown Safety, Host Gating, 3s Deadl
     expect(controller.getOrCreateDraft('g1', devilId)?.ignoreCorpse).toBe(true);
     expect(session.state.stepIntents[devilId]?.ignoreCorpse).toBe(true);
     expect(ignoreBtn.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes Lobby Tutorial button and allows /lockstep tutorial + ls:tut_* for non-Host without active session', async () => {
+    const { controller, guild } = createSetup();
+
+    // Verify slash command includes `tutorial` subcommand
+    const commands = buildSlashCommands() as Array<{
+      name: string;
+      options?: Array<{ name: string }>;
+    }>;
+    const lockstepCmd = commands.find((c) => c.name === 'lockstep');
+    expect(lockstepCmd?.options?.some((o) => o.name === 'tutorial')).toBe(true);
+
+    // Non-host member invokes `/lockstep tutorial` with NO active session and NO guild binding
+    const emptyStore = { get: vi.fn(() => undefined) } as unknown as GuildStore;
+    const slashInteraction = {
+      guild,
+      guildId: guild.id,
+      user: { id: 'random_member' },
+      memberPermissions: null,
+      options: { getSubcommand: () => 'tutorial' },
+      reply: vi.fn(async () => undefined)
+    } as unknown as ChatInputCommandInteraction;
+    await handleLockstepControlCommand(slashInteraction, emptyStore, controller);
+    expect(slashInteraction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({ flags: MessageFlags.Ephemeral })
+    );
+    const nonce = controller.tutorial.getSession(guild.id, 'random_member')!.nonce;
+
+    // Button & select tutorial interactions also work with NO active GuildSession
+    const stubFixtures = {
+      goodStep0: Buffer.from('a'),
+      goodStep2: Buffer.from('b'),
+      goodStep3: Buffer.from('c'),
+      evilStep0: Buffer.from('d'),
+      evilStep2: Buffer.from('e')
+    };
+    vi.spyOn(controller.tutorial, 'ensureFixtures').mockResolvedValue(stubFixtures);
+
+    const trackBtn = {
+      guild,
+      guildId: guild.id,
+      customId: encodeTutorialId('track_good', nonce),
+      user: { id: 'random_member' },
+      deferUpdate: vi.fn(async () => undefined),
+      editReply: vi.fn(async () => undefined)
+    } as unknown as ButtonInteraction;
+    await handleButtonInteraction(trackBtn, controller);
+    expect(trackBtn.deferUpdate).toHaveBeenCalledTimes(1);
+    expect(controller.tutorial.getSession(guild.id, 'random_member')?.step).toBe(1);
+
+    const destSelect = {
+      guild,
+      guildId: guild.id,
+      customId: encodeTutorialId('good_s1_dest', nonce),
+      user: { id: 'random_member' },
+      values: ['f2_library'],
+      deferUpdate: vi.fn(async () => undefined),
+      editReply: vi.fn(async () => undefined)
+    } as unknown as StringSelectMenuInteraction;
+    await handleSelectMenuInteraction(destSelect, controller);
+    expect(destSelect.deferUpdate).toHaveBeenCalledTimes(1);
+    expect(controller.tutorial.getSession(guild.id, 'random_member')?.step).toBe(2);
+
+    // Lobby Dashboard Row 2 mounts `🎓 Tutorial` within Discord's 5-button row limit
+    await controller.openOrResetLobby(guild);
+    const session = controller.getSession('g1')!;
+    const dm = new DashboardManager({ get: vi.fn(), patch: vi.fn() } as unknown as GuildStore);
+    const lobbyMsg = dm.buildDashboardMessage({
+      state: session.state,
+      map: controller.map,
+      renderCache: session.renderCache,
+      voiceChannelId: 'vc1'
+    });
+    const row2Json = lobbyMsg.components[1]!.toJSON() as {
+      components: Array<{ custom_id: string; label?: string }>;
+    };
+    expect(row2Json.components.length).toBeLessThanOrEqual(5);
+    expect(row2Json.components.some((b) => b.custom_id === CUSTOM_IDS.TUTORIAL_START)).toBe(true);
   });
 });

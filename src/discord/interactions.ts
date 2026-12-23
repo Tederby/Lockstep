@@ -22,6 +22,7 @@ import type {
   PlayerStepDraft
 } from './gameController.js';
 import { buildPersonalMapPayload } from './personalMapPayload.js';
+import { isTutorialCustomId } from './tutorialManager.js';
 
 function formatSpectatorModeLabel(mode: SpectatorMapMode): string {
   if (mode === 'all') return 'Arwah & Penonton';
@@ -610,8 +611,14 @@ export async function handleButtonInteraction(
 ): Promise<void> {
   if (!interaction.guild) return;
   const guild = interaction.guild;
-  const session = controller.getSession(guild.id);
   const id = interaction.customId;
+
+  if (id === CUSTOM_IDS.TUTORIAL_START || isTutorialCustomId(id)) {
+    await controller.tutorial.handleButtonInteraction(interaction);
+    return;
+  }
+
+  const session = controller.getSession(guild.id);
 
   if (!session) {
     await interaction.reply({
@@ -1042,10 +1049,17 @@ export async function handleSelectMenuInteraction(
 ): Promise<void> {
   if (!interaction.guild) return;
   const guild = interaction.guild;
-  const session = controller.getSession(guild.id);
   const id = interaction.customId;
   const value = interaction.values[0];
-  if (!session || !value) return;
+  if (!value) return;
+
+  if (isTutorialCustomId(id)) {
+    await controller.tutorial.handleSelectMenuInteraction(interaction);
+    return;
+  }
+
+  const session = controller.getSession(guild.id);
+  if (!session) return;
 
   // CRITICAL: Public Dashboard dropdown! Always deferReply ephemeral (NEVER update the shared Dashboard!)
   if (id === CUSTOM_IDS.ROAMING_DEST_SELECT) {

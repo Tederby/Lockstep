@@ -38,9 +38,14 @@ export function buildSlashCommands() {
 
   const controlCmd = new SlashCommandBuilder()
     .setName('lockstep')
-    .setDescription('Kontrol sesi Lobby Lockstep (khusus Host Lobby / Admin).')
+    .setDescription('Kontrol sesi Lobby Lockstep & tutorial interaktif.')
     .addSubcommand((sub) =>
       sub.setName('lobby').setDescription('Buka atau reset Lobby di Dashboard Lockstep.')
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('tutorial')
+        .setDescription('Latihan interaktif Tahanan & Devil (ephemeral, tersedia untuk semua pemain).')
     )
     .addSubcommand((sub) =>
       sub.setName('stop').setDescription('Hentikan sesi aktif dan unmute semua pemain di VC.')
@@ -173,6 +178,12 @@ export async function handleLockstepControlCommand(
     return;
   }
 
+  const sub = interaction.options.getSubcommand();
+  if (sub === 'tutorial') {
+    await controller.tutorial.handleStartInteraction(interaction);
+    return;
+  }
+
   const binding = store.get(interaction.guild.id);
   if (!binding) {
     await interaction.reply({
@@ -182,7 +193,6 @@ export async function handleLockstepControlCommand(
     return;
   }
 
-  const sub = interaction.options.getSubcommand();
   const hasSession = controller.getSession(interaction.guild.id) !== undefined;
   const canManage = controller.canManageSession(
     interaction.guild.id,
