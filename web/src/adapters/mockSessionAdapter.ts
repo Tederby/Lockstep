@@ -253,8 +253,8 @@ export class MockSessionAdapter implements ClientSessionAdapter {
     const viewerPath = findClientShortestPath(this.mapIndex, this.playerRoomId, targetRoomId);
     const viewerTimeline = buildActorPolylineTimeline(this.mapIndex, viewerPath);
     const maxTicks = Math.max(
-      viewerTimeline.segments.length,
-      ...botRuns.map((r) => r.timeline.segments.length),
+      viewerTimeline.tickCount,
+      ...botRuns.map((r) => r.timeline.tickCount),
       2
     );
 

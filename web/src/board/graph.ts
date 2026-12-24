@@ -1,5 +1,17 @@
 import type { FloorId, MapDefinition, MapNode } from '../types/protocol';
 
+/**
+ * Exact cross-floor staircase coordinates matching `src/renderer/mapRenderer.ts`
+ * so visual routes and animated actor tokens walk directly into/out of the stairs.
+ */
+export const STAIR_ANCHORS: Record<string, [number, number]> = {
+  'b1f_landing->1F': [666, 218],
+  'f1_courtroom_passage->B1F': [672, 224],
+  'f1_entrance_hall->2F': [600, 274],
+  'f1_lounge->2F': [600, 274],
+  'f2_hall->1F': [596, 274]
+};
+
 export interface ClientMapIndex {
   map: MapDefinition;
   nodeMap: Map<string, MapNode>;
@@ -8,20 +20,22 @@ export interface ClientMapIndex {
   selectableIds: string[];
 }
 
-export interface PolySegment {
-  fromId: string;
-  toId: string;
-  fromFloor: FloorId;
-  toFloor: FloorId;
-  sameFloor: boolean;
+export interface FloorRouteRun {
+  floor: FloorId;
   points: Array<[number, number]>;
   lengths: number[];
   totalLen: number;
+  startTick: number;
+  endTick: number;
+  stationary: boolean;
+  exitFloor?: FloorId;
 }
 
 export interface ActorPolylineTimeline {
   path: string[];
-  segments: PolySegment[];
+  runs: FloorRouteRun[];
+  /** Total tick span (`Math.max(0, path.length - 1)`). */
+  tickCount: number;
 }
 
 export interface SampledActorPose {
@@ -135,54 +149,151 @@ export function simplifyCorridorHairpins(
   return pts;
 }
 
-export function buildActorPolylineTimeline(
+function measurePolyline(points: ReadonlyArray<[number, number]>): {
+  lengths: number[];
+  totalLen: number;
+} {
+  const lengths = [0];
+  let totalLen = 0;
+  for (let k = 1; k < points.length; k++) {
+    const p0 = points[k - 1]!;
+    const p1 = points[k]!;
+    totalLen += Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    lengths.push(totalLen);
+  }
+  return { lengths, totalLen };
+}
+
+/**
+ * Builds continuous whole-floor simplified route runs with Discord-parity `STAIR_ANCHORS`.
+ * Both visual route polylines and animated actor movement sample from these exact runs
+ * so moving tokens never deviate from the drawn route.
+ */
+export function buildFloorRouteRuns(
   index: ClientMapIndex,
   path: readonly string[]
-): ActorPolylineTimeline {
-  const segments: PolySegment[] = [];
+): FloorRouteRun[] {
+  const runs: FloorRouteRun[] = [];
+  let runFloor: FloorId | null = null;
+  let runPts: Array<[number, number]> = [];
+  let runStartTick = 0;
+  let runEndTick = 0;
+
+  const flushRun = (exitFloor?: FloorId) => {
+    if (runFloor && runPts.length >= 2) {
+      let simplified = simplifyCorridorHairpins(runPts);
+      if (simplified.length < 2) {
+        simplified = [runPts[0]!, runPts[runPts.length - 1]!];
+      }
+      const { lengths, totalLen } = measurePolyline(simplified);
+      runs.push({
+        floor: runFloor,
+        points: simplified,
+        lengths,
+        totalLen,
+        startTick: runStartTick,
+        endTick: runEndTick,
+        stationary: totalLen < 1.5,
+        ...(exitFloor ? { exitFloor } : {})
+      });
+    }
+    runFloor = null;
+    runPts = [];
+  };
+
   for (let i = 0; i < path.length - 1; i++) {
     const fromId = path[i]!;
     const toId = path[i + 1]!;
     const fromN = index.nodeMap.get(fromId);
     const toN = index.nodeMap.get(toId);
     if (!fromN || !toN) continue;
-    const sameFloor = fromN.floor === toN.floor;
-    let points: Array<[number, number]>;
+
     if (fromId === toId) {
-      points = [[fromN.x, fromN.y], [fromN.x, fromN.y]];
-    } else if (sameFloor) {
-      const wps = index.edgeWaypoints.get(`${fromId}->${toId}`) ?? [];
-      points = simplifyCorridorHairpins([[fromN.x, fromN.y], ...wps, [toN.x, toN.y]]);
-      if (points.length < 2) {
-        points = [
+      flushRun();
+      runs.push({
+        floor: fromN.floor,
+        points: [
           [fromN.x, fromN.y],
-          [toN.x, toN.y]
-        ];
-      }
-    } else {
-      points = [[fromN.x, fromN.y], [toN.x, toN.y]];
+          [fromN.x, fromN.y]
+        ],
+        lengths: [0, 0],
+        totalLen: 0,
+        startTick: i,
+        endTick: i + 1,
+        stationary: true
+      });
+      continue;
     }
 
-    const lengths = [0];
-    let totalLen = 0;
-    for (let k = 1; k < points.length; k++) {
-      const p0 = points[k - 1]!;
-      const p1 = points[k]!;
-      totalLen += Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
-      lengths.push(totalLen);
+    if (fromN.floor !== toN.floor) {
+      const fromStair = STAIR_ANCHORS[`${fromN.id}->${toN.floor}`];
+      const toStair = STAIR_ANCHORS[`${toN.id}->${fromN.floor}`];
+
+      if (fromStair) {
+        if (runFloor !== fromN.floor) {
+          flushRun();
+          runFloor = fromN.floor;
+          runStartTick = i;
+          runPts = [[fromN.x, fromN.y]];
+        }
+        runPts.push(fromStair);
+        runEndTick = i + 0.5;
+      } else if (runFloor === fromN.floor) {
+        runEndTick = i + 0.5;
+      } else {
+        runs.push({
+          floor: fromN.floor,
+          points: [
+            [fromN.x, fromN.y],
+            [fromN.x, fromN.y]
+          ],
+          lengths: [0, 0],
+          totalLen: 0,
+          startTick: i,
+          endTick: i + 0.5,
+          stationary: false,
+          exitFloor: toN.floor
+        });
+      }
+      flushRun(toN.floor);
+
+      runFloor = toN.floor;
+      runStartTick = i + 0.5;
+      runEndTick = i + 1;
+      runPts = toStair
+        ? [toStair, [toN.x, toN.y]]
+        : [
+            [toN.x, toN.y],
+            [toN.x, toN.y]
+          ];
+      continue;
     }
-    segments.push({
-      fromId,
-      toId,
-      fromFloor: fromN.floor,
-      toFloor: toN.floor,
-      sameFloor,
-      points,
-      lengths,
-      totalLen
-    });
+
+    const wps = index.edgeWaypoints.get(`${fromId}->${toId}`) ?? [];
+    if (runFloor !== fromN.floor) {
+      flushRun();
+      runFloor = fromN.floor;
+      runStartTick = i;
+      runPts = [[fromN.x, fromN.y], ...wps, [toN.x, toN.y]];
+    } else {
+      runPts.push(...wps, [toN.x, toN.y]);
+    }
+    runEndTick = i + 1;
   }
-  return { path: [...path], segments };
+
+  flushRun();
+  return runs;
+}
+
+export function buildActorPolylineTimeline(
+  index: ClientMapIndex,
+  path: readonly string[]
+): ActorPolylineTimeline {
+  return {
+    path: [...path],
+    runs: buildFloorRouteRuns(index, path),
+    tickCount: Math.max(0, path.length - 1)
+  };
 }
 
 export function sampleActorPoseAt(
@@ -191,7 +302,7 @@ export function sampleActorPoseAt(
   u: number
 ): SampledActorPose {
   const fallbackNode = index.nodeMap.get(timeline.path[0] ?? index.map.hubNodeId)!;
-  if (timeline.segments.length === 0 || u <= 0) {
+  if (timeline.tickCount === 0 || timeline.runs.length === 0 || u <= 0) {
     return {
       x: fallbackNode.x,
       y: fallbackNode.y,
@@ -202,8 +313,9 @@ export function sampleActorPoseAt(
       moving: false
     };
   }
-  if (u >= timeline.segments.length) {
-    const endN = index.nodeMap.get(timeline.path[timeline.path.length - 1] ?? fallbackNode.id) ?? fallbackNode;
+  if (u >= timeline.tickCount) {
+    const endN =
+      index.nodeMap.get(timeline.path[timeline.path.length - 1] ?? fallbackNode.id) ?? fallbackNode;
     return {
       x: endN.x,
       y: endN.y,
@@ -215,49 +327,49 @@ export function sampleActorPoseAt(
     };
   }
 
-  const segIdx = Math.floor(u);
-  const rawFrac = u - segIdx;
-  const frac = rawFrac < 0.5 ? 2 * rawFrac * rawFrac : 1 - Math.pow(-2 * rawFrac + 2, 2) / 2;
-  const seg = timeline.segments[segIdx]!;
+  const segIdx = Math.min(timeline.tickCount - 1, Math.max(0, Math.floor(u)));
+  const segFrac = u - segIdx;
+  const fromId = timeline.path[segIdx] ?? fallbackNode.id;
+  const toId = timeline.path[segIdx + 1] ?? fromId;
+  const logicalNodeId = segFrac < 0.5 ? fromId : toId;
 
-  if (seg.fromId === seg.toId) {
-    const n = index.nodeMap.get(seg.fromId) ?? fallbackNode;
+  let run = timeline.runs[timeline.runs.length - 1]!;
+  for (const candidate of timeline.runs) {
+    if (u >= candidate.startTick && u <= candidate.endTick) {
+      run = candidate;
+      break;
+    }
+  }
+
+  const span = run.endTick - run.startTick;
+  const rawFrac = span > 0 ? Math.max(0, Math.min(1, (u - run.startTick) / span)) : 0;
+  const frac =
+    rawFrac < 0.5 ? 2 * rawFrac * rawFrac : 1 - Math.pow(-2 * rawFrac + 2, 2) / 2;
+
+  if (run.stationary || run.totalLen < 1.5) {
+    const p0 = run.points[0] ?? [fallbackNode.x, fallbackNode.y];
     return {
-      x: n.x,
-      y: n.y,
+      x: p0[0],
+      y: p0[1],
       dirX: 0,
       dirY: 0,
-      floor: n.floor,
-      nodeId: n.id,
-      moving: false
+      floor: run.floor,
+      nodeId: logicalNodeId,
+      ...(fromId !== toId ? { nextNodeId: toId } : {}),
+      moving: fromId !== toId
     };
   }
 
-  if (!seg.sameFloor) {
-    const useTo = frac >= 0.5;
-    const n = index.nodeMap.get(useTo ? seg.toId : seg.fromId) ?? fallbackNode;
-    return {
-      x: n.x,
-      y: n.y,
-      dirX: 0,
-      dirY: 0,
-      floor: n.floor,
-      nodeId: n.id,
-      nextNodeId: seg.toId,
-      moving: true
-    };
-  }
-
-  const targetDist = frac * seg.totalLen;
+  const targetDist = frac * run.totalLen;
   let k = 1;
-  while (k < seg.lengths.length - 1 && seg.lengths[k]! < targetDist) {
+  while (k < run.lengths.length - 1 && run.lengths[k]! < targetDist) {
     k += 1;
   }
-  const d0 = seg.lengths[k - 1] ?? 0;
-  const d1 = seg.lengths[k] ?? d0;
+  const d0 = run.lengths[k - 1] ?? 0;
+  const d1 = run.lengths[k] ?? d0;
   const localT = d1 > d0 ? (targetDist - d0) / (d1 - d0) : 0;
-  const p0 = seg.points[k - 1]!;
-  const p1 = seg.points[k]!;
+  const p0 = run.points[k - 1]!;
+  const p1 = run.points[k]!;
   const dx = p1[0] - p0[0];
   const dy = p1[1] - p0[1];
   const segDist = Math.hypot(dx, dy) || 1;
@@ -267,9 +379,9 @@ export function sampleActorPoseAt(
     y: p0[1] + dy * localT,
     dirX: dx / segDist,
     dirY: dy / segDist,
-    floor: seg.fromFloor,
-    nodeId: frac < 0.5 ? seg.fromId : seg.toId,
-    nextNodeId: seg.toId,
+    floor: run.floor,
+    nodeId: logicalNodeId,
+    nextNodeId: toId,
     moving: true
   };
 }

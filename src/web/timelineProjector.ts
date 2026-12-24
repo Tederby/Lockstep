@@ -115,15 +115,22 @@ export function simplifyCorridorHairpins(
   return pts;
 }
 
-interface PolySegment {
-  fromId: string;
-  toId: string;
-  fromFloor: FloorId;
-  toFloor: FloorId;
-  sameFloor: boolean;
+const STAIR_ANCHORS: Record<string, [number, number]> = {
+  'b1f_landing->1F': [666, 218],
+  'f1_courtroom_passage->B1F': [672, 224],
+  'f1_entrance_hall->2F': [600, 274],
+  'f1_lounge->2F': [600, 274],
+  'f2_hall->1F': [596, 274]
+};
+
+interface FloorRouteRun {
+  floor: FloorId;
   points: Array<[number, number]>;
   lengths: number[];
   totalLen: number;
+  startTick: number;
+  endTick: number;
+  stationary: boolean;
 }
 
 interface ContinuousSample {
@@ -147,72 +154,149 @@ function buildEdgeWaypointLookup(map: MapDefinition): Map<string, Array<[number,
   return lookup;
 }
 
+function measurePolyline(points: ReadonlyArray<[number, number]>): {
+  lengths: number[];
+  totalLen: number;
+} {
+  const lengths = [0];
+  let totalLen = 0;
+  for (let k = 1; k < points.length; k++) {
+    const p0 = points[k - 1]!;
+    const p1 = points[k]!;
+    totalLen += Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    lengths.push(totalLen);
+  }
+  return { lengths, totalLen };
+}
+
+/**
+ * Builds whole-floor simplified route runs with Discord-parity staircase anchors,
+ * matching `src/renderer/mapRenderer.ts` and `web/src/board/graph.ts`.
+ */
 function buildPolySegments(
   positions: readonly string[],
   nodeMap: Map<string, MapNode>,
   edgeWaypoints: Map<string, Array<[number, number]>>
-): PolySegment[] {
-  const segments: PolySegment[] = [];
+): FloorRouteRun[] {
+  const runs: FloorRouteRun[] = [];
+  let runFloor: FloorId | null = null;
+  let runPts: Array<[number, number]> = [];
+  let runStartTick = 0;
+  let runEndTick = 0;
+
+  const flushRun = () => {
+    if (runFloor && runPts.length >= 2) {
+      let simplified = simplifyCorridorHairpins(runPts);
+      if (simplified.length < 2) {
+        simplified = [runPts[0]!, runPts[runPts.length - 1]!];
+      }
+      const { lengths, totalLen } = measurePolyline(simplified);
+      runs.push({
+        floor: runFloor,
+        points: simplified,
+        lengths,
+        totalLen,
+        startTick: runStartTick,
+        endTick: runEndTick,
+        stationary: totalLen < 1.5
+      });
+    }
+    runFloor = null;
+    runPts = [];
+  };
+
   for (let i = 0; i < positions.length - 1; i++) {
     const fromId = positions[i]!;
     const toId = positions[i + 1]!;
     const fromN = nodeMap.get(fromId);
     const toN = nodeMap.get(toId);
     if (!fromN || !toN) continue;
-    const sameFloor = fromN.floor === toN.floor;
-    let points: Array<[number, number]>;
+
     if (fromId === toId) {
-      points = [
-        [fromN.x, fromN.y],
-        [fromN.x, fromN.y]
-      ];
-    } else if (sameFloor) {
-      const wps = edgeWaypoints.get(`${fromId}->${toId}`) ?? [];
-      points = simplifyCorridorHairpins([[fromN.x, fromN.y], ...wps, [toN.x, toN.y]]);
-      if (points.length < 2) {
-        points = [
+      flushRun();
+      runs.push({
+        floor: fromN.floor,
+        points: [
           [fromN.x, fromN.y],
-          [toN.x, toN.y]
-        ];
+          [fromN.x, fromN.y]
+        ],
+        lengths: [0, 0],
+        totalLen: 0,
+        startTick: i,
+        endTick: i + 1,
+        stationary: true
+      });
+      continue;
+    }
+
+    if (fromN.floor !== toN.floor) {
+      const fromStair = STAIR_ANCHORS[`${fromN.id}->${toN.floor}`];
+      const toStair = STAIR_ANCHORS[`${toN.id}->${fromN.floor}`];
+
+      if (fromStair) {
+        if (runFloor !== fromN.floor) {
+          flushRun();
+          runFloor = fromN.floor;
+          runStartTick = i;
+          runPts = [[fromN.x, fromN.y]];
+        }
+        runPts.push(fromStair);
+        runEndTick = i + 0.5;
+      } else if (runFloor === fromN.floor) {
+        runEndTick = i + 0.5;
+      } else {
+        runs.push({
+          floor: fromN.floor,
+          points: [
+            [fromN.x, fromN.y],
+            [fromN.x, fromN.y]
+          ],
+          lengths: [0, 0],
+          totalLen: 0,
+          startTick: i,
+          endTick: i + 0.5,
+          stationary: false
+        });
       }
+      flushRun();
+
+      runFloor = toN.floor;
+      runStartTick = i + 0.5;
+      runEndTick = i + 1;
+      runPts = toStair
+        ? [toStair, [toN.x, toN.y]]
+        : [
+            [toN.x, toN.y],
+            [toN.x, toN.y]
+          ];
+      continue;
+    }
+
+    const wps = edgeWaypoints.get(`${fromId}->${toId}`) ?? [];
+    if (runFloor !== fromN.floor) {
+      flushRun();
+      runFloor = fromN.floor;
+      runStartTick = i;
+      runPts = [[fromN.x, fromN.y], ...wps, [toN.x, toN.y]];
     } else {
-      points = [
-        [fromN.x, fromN.y],
-        [toN.x, toN.y]
-      ];
+      runPts.push(...wps, [toN.x, toN.y]);
     }
-
-    const lengths = [0];
-    let totalLen = 0;
-    for (let k = 1; k < points.length; k++) {
-      const p0 = points[k - 1]!;
-      const p1 = points[k]!;
-      totalLen += Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
-      lengths.push(totalLen);
-    }
-
-    segments.push({
-      fromId,
-      toId,
-      fromFloor: fromN.floor,
-      toFloor: toN.floor,
-      sameFloor,
-      points,
-      lengths,
-      totalLen
-    });
+    runEndTick = i + 1;
   }
-  return segments;
+
+  flushRun();
+  return runs;
 }
 
 function samplePathAt(
   positions: readonly string[],
-  segments: readonly PolySegment[],
+  runs: readonly FloorRouteRun[],
   nodeMap: Map<string, MapNode>,
   u: number
 ): ContinuousSample {
   const startNode = nodeMap.get(positions[0] ?? '') ?? nodeMap.values().next().value!;
-  if (segments.length === 0 || u <= 0) {
+  const tickCount = Math.max(0, positions.length - 1);
+  if (tickCount === 0 || runs.length === 0 || u <= 0) {
     return {
       x: startNode.x,
       y: startNode.y,
@@ -223,7 +307,7 @@ function samplePathAt(
       moving: false
     };
   }
-  if (u >= segments.length) {
+  if (u >= tickCount) {
     const endNode = nodeMap.get(positions[positions.length - 1] ?? '') ?? startNode;
     return {
       x: endNode.x,
@@ -236,50 +320,49 @@ function samplePathAt(
     };
   }
 
-  const segIdx = Math.floor(u);
-  const rawFrac = u - segIdx;
+  const segIdx = Math.min(tickCount - 1, Math.max(0, Math.floor(u)));
+  const segFrac = u - segIdx;
+  const fromId = positions[segIdx] ?? startNode.id;
+  const toId = positions[segIdx + 1] ?? fromId;
+  const logicalNodeId = segFrac < 0.5 ? fromId : toId;
+
+  let run = runs[runs.length - 1]!;
+  for (const candidate of runs) {
+    if (u >= candidate.startTick && u <= candidate.endTick) {
+      run = candidate;
+      break;
+    }
+  }
+
+  const span = run.endTick - run.startTick;
+  const rawFrac = span > 0 ? Math.max(0, Math.min(1, (u - run.startTick) / span)) : 0;
   const frac =
     rawFrac < 0.5 ? 2 * rawFrac * rawFrac : 1 - Math.pow(-2 * rawFrac + 2, 2) / 2;
-  const seg = segments[segIdx]!;
 
-  if (seg.fromId === seg.toId) {
-    const n = nodeMap.get(seg.fromId) ?? startNode;
+  if (run.stationary || run.totalLen < 1.5) {
+    const p0 = run.points[0] ?? [startNode.x, startNode.y];
     return {
-      x: n.x,
-      y: n.y,
+      x: p0[0],
+      y: p0[1],
       dirX: 0,
       dirY: 0,
-      floor: n.floor,
-      nodeId: n.id,
-      moving: false
+      floor: run.floor,
+      nodeId: logicalNodeId,
+      ...(fromId !== toId ? { nextNodeId: toId } : {}),
+      moving: fromId !== toId
     };
   }
 
-  if (!seg.sameFloor) {
-    const useTo = frac >= 0.5;
-    const n = nodeMap.get(useTo ? seg.toId : seg.fromId) ?? startNode;
-    return {
-      x: n.x,
-      y: n.y,
-      dirX: 0,
-      dirY: 0,
-      floor: n.floor,
-      nodeId: n.id,
-      nextNodeId: seg.toId,
-      moving: true
-    };
-  }
-
-  const targetDist = frac * seg.totalLen;
+  const targetDist = frac * run.totalLen;
   let k = 1;
-  while (k < seg.lengths.length - 1 && seg.lengths[k]! < targetDist) {
+  while (k < run.lengths.length - 1 && run.lengths[k]! < targetDist) {
     k += 1;
   }
-  const d0 = seg.lengths[k - 1] ?? 0;
-  const d1 = seg.lengths[k] ?? d0;
+  const d0 = run.lengths[k - 1] ?? 0;
+  const d1 = run.lengths[k] ?? d0;
   const localT = d1 > d0 ? (targetDist - d0) / (d1 - d0) : 0;
-  const p0 = seg.points[k - 1]!;
-  const p1 = seg.points[k]!;
+  const p0 = run.points[k - 1]!;
+  const p1 = run.points[k]!;
   const dx = p1[0] - p0[0];
   const dy = p1[1] - p0[1];
   const segDist = Math.hypot(dx, dy) || 1;
@@ -289,9 +372,9 @@ function samplePathAt(
     y: p0[1] + dy * localT,
     dirX: dx / segDist,
     dirY: dy / segDist,
-    floor: seg.fromFloor,
-    nodeId: frac < 0.5 ? seg.fromId : seg.toId,
-    nextNodeId: seg.toId,
+    floor: run.floor,
+    nodeId: logicalNodeId,
+    nextNodeId: toId,
     moving: true
   };
 }
@@ -750,7 +833,7 @@ export function projectStepForPlayer(
     stateAfterStep.activeBlackoutNodeIds;
   const blackoutSet = new Set(blackoutNodeIds);
 
-  const maxTicks = Math.max(stepResult.maxTick, viewerSegments.length, 1);
+  const maxTicks = Math.max(stepResult.maxTick, Math.max(0, viewerPositions.length - 1), 1);
 
   const viewerGoodIntel = stepResult.goodIntelByPlayer[viewerId];
   const viewerDevilIntel = stepResult.devilIntelByPlayer[viewerId];

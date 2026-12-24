@@ -82,6 +82,17 @@
             <span id="playbackText">Menjalankan langkah simultan...</span>
           </div>
           <div class="drama-overlay" id="dramaOverlay"></div>
+          <div class="room-info-popup" id="roomInfoPopup" style="display:none" role="dialog" aria-live="polite" aria-labelledby="roomPopupTitle">
+            <div class="room-popup-head">
+              <div class="room-popup-title-wrap">
+                <span class="room-popup-title" id="roomPopupTitle"></span>
+                <span class="room-popup-floor" id="roomPopupFloor"></span>
+              </div>
+              <button type="button" class="room-popup-close" id="roomPopupClose" aria-label="Tutup info ruangan">✕</button>
+            </div>
+            <div class="room-popup-badges" id="roomPopupBadges"></div>
+            <div class="room-popup-body" id="roomPopupBody"></div>
+          </div>
           <div class="map-transform" id="mapTransform">
             <img class="floor-img" id="floorImg" alt="Denah Manosaba" />
             <svg class="map-svg" id="mapSvg" viewBox="0 0 1050 496" preserveAspectRatio="xMidYMid meet"></svg>
@@ -94,7 +105,10 @@
               <span class="sel-room-name" id="selRoomName">Tap ruangan tujuan di denah</span>
               <span class="sel-hint" id="selRoomHint">Menunggu data sesi...</span>
             </div>
-            <span class="sel-meta" id="selMeta">Siap</span>
+            <div class="sel-right">
+              <button type="button" class="room-info-trigger" id="roomInfoBtn" title="Lihat info ruangan &amp; tugas" style="display:none">ⓘ</button>
+              <span class="sel-meta" id="selMeta">Siap</span>
+            </div>
           </div>
 
           <div id="gimmickTargetBar" class="quick-scroll-bar" style="display:none"></div>
@@ -129,6 +143,7 @@
         <div class="dossier-body" id="dossierBody" data-show="log">
           <div data-tab="log">
             <h4 class="section-kicker">JEJAK LANGKAH &amp; CLUE</h4>
+            <div class="log-filter-bar" id="logFilterBar" role="tablist" aria-label="Filter kategori log"></div>
             <div class="clue-feed" id="clueFeed"></div>
           </div>
 

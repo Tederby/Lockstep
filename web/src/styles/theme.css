@@ -1632,3 +1632,321 @@ button:focus-visible {
     flex-shrink: 0;
   }
 }
+
+/* === Log Classification & Step Grouping === */
+.log-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.log-filter-chip {
+  appearance: none;
+  border: 1px solid rgba(43, 32, 23, 0.28);
+  background: rgba(255, 250, 239, 0.72);
+  color: var(--ink-soft);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  font-family: inherit;
+}
+
+.log-filter-chip:hover {
+  background: #fbf4e4;
+  color: var(--ink);
+}
+
+.log-filter-chip.active {
+  background: var(--ink);
+  color: #f6ecd7;
+  border-color: var(--ink);
+}
+
+.log-filter-count {
+  font-size: 10px;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.log-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(43, 32, 23, 0.09);
+  border-bottom: 1px solid rgba(43, 32, 23, 0.16);
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+
+.log-group-count {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.log-empty-note {
+  font-size: 12px;
+  color: var(--ink-soft);
+  text-align: center;
+  padding: 16px 8px;
+  background: rgba(255, 250, 239, 0.55);
+  border: 1px dashed rgba(43, 32, 23, 0.22);
+  border-radius: 6px;
+}
+
+.clue-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.clue-cat-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(43, 32, 23, 0.08);
+  color: var(--ink-soft);
+  flex-shrink: 0;
+}
+
+.clue-item.cat-danger .clue-cat-pill {
+  background: rgba(139, 35, 35, 0.16);
+  color: var(--crimson);
+}
+
+.clue-item.cat-action .clue-cat-pill {
+  background: rgba(148, 107, 45, 0.2);
+  color: #6b4b1b;
+}
+
+.clue-item.cat-clue .clue-cat-pill {
+  background: rgba(42, 92, 82, 0.16);
+  color: var(--verdigris);
+}
+
+/* === Selection Info Trigger & Room/Task Pop-up Card === */
+.sel-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.room-info-trigger {
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(43, 32, 23, 0.36);
+  background: rgba(255, 250, 239, 0.9);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  line-height: 1;
+}
+
+.room-info-trigger:hover {
+  background: #fff9eb;
+  border-color: var(--crimson);
+  color: var(--crimson);
+}
+
+.room-info-popup {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: min(320px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  z-index: 22;
+  background: linear-gradient(180deg, rgba(246, 238, 220, 0.97) 0%, rgba(232, 218, 190, 0.97) 100%);
+  border: 2px solid #946b2d;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), inset 0 0 16px rgba(102, 74, 38, 0.14);
+  padding: 10px 12px;
+  color: var(--ink);
+  animation: popupFadeIn 0.16s ease-out;
+}
+
+@keyframes popupFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.room-popup-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid rgba(43, 32, 23, 0.18);
+  padding-bottom: 6px;
+  margin-bottom: 7px;
+}
+
+.room-popup-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.room-popup-title {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: 0.03em;
+}
+
+.room-popup-floor {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(43, 32, 23, 0.12);
+  color: var(--ink-soft);
+}
+
+.room-popup-close {
+  appearance: none;
+  border: 1px solid rgba(43, 32, 23, 0.25);
+  background: rgba(255, 250, 239, 0.72);
+  color: var(--ink);
+  border-radius: 4px;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+
+.room-popup-close:hover {
+  background: #fff9eb;
+}
+
+.room-popup-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 7px;
+}
+
+.room-popup-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(148, 107, 45, 0.18);
+  color: #6b4b1b;
+  border: 1px solid rgba(148, 107, 45, 0.35);
+}
+
+.room-popup-badge.task {
+  background: rgba(42, 92, 82, 0.16);
+  color: var(--verdigris);
+  border-color: rgba(42, 92, 82, 0.36);
+}
+
+.room-popup-badge.danger {
+  background: rgba(139, 35, 35, 0.15);
+  color: var(--crimson);
+  border-color: rgba(139, 35, 35, 0.35);
+}
+
+.room-popup-badge.dark {
+  background: rgba(30, 23, 18, 0.85);
+  color: #f4ead5;
+  border-color: #1e1712;
+}
+
+.room-popup-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.42;
+}
+
+.room-popup-section {
+  background: rgba(255, 252, 244, 0.76);
+  border: 1px solid rgba(43, 32, 23, 0.16);
+  border-left: 3px solid var(--brass);
+  border-radius: 0 5px 5px 0;
+  padding: 6px 8px;
+}
+
+.room-popup-section.task {
+  border-left-color: var(--verdigris);
+}
+
+.room-popup-section.danger {
+  border-left-color: var(--crimson);
+  background: rgba(139, 35, 35, 0.06);
+}
+
+.room-popup-section strong {
+  display: block;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 2px;
+  color: var(--ink);
+}
+
+@media (max-width: 640px) {
+  .room-info-popup {
+    top: 8px;
+    right: 50%;
+    transform: translateX(50%);
+    width: calc(100% - 16px);
+    max-width: 340px;
+  }
+
+  @keyframes popupFadeIn {
+    from {
+      opacity: 0;
+      transform: translate(50%, -6px);
+    }
+    to {
+      opacity: 1;
+      transform: translate(50%, 0);
+    }
+  }
+}

@@ -12,8 +12,8 @@ import type {
 } from '../types/protocol';
 import {
   buildActorPolylineTimeline,
+  buildFloorRouteRuns,
   sampleActorPoseAt,
-  simplifyCorridorHairpins,
   type ClientMapIndex
 } from './graph';
 
@@ -414,8 +414,7 @@ export class InteractiveMapRenderer {
           opacity: 0.72,
           showPins: false,
           strokeWidth: 2.8,
-          markerId: 'arr-spec-devil',
-          defs
+          showArrows: true
         });
       }
     }
@@ -432,11 +431,10 @@ export class InteractiveMapRenderer {
         this.drawRoutePolyline(stepSnap.viewerPath, floor, {
           color,
           dashed: choice === 'all' && idx > 0,
-          opacity: choice === 'all' ? 0.78 : 0.94,
+          opacity: choice === 'all' ? 0.82 : 0.96,
           showPins: choice !== 'all' || idx === stepsToShow.length - 1,
           strokeWidth: 3.4,
-          markerId: `arr-step-${stepSnap.step}`,
-          defs,
+          showArrows: true,
           stepTag: `L${stepSnap.step}`
         });
       });
@@ -458,7 +456,7 @@ export class InteractiveMapRenderer {
         showPins: true,
         strokeWidth: 3.6,
         isPlayback: view.isPlayingBack,
-        defs
+        showArrows: !view.isPlayingBack
       });
     }
 
@@ -616,7 +614,7 @@ export class InteractiveMapRenderer {
     const isSpec = Boolean(baseView.snapshot.spectatorIntel);
     const blackoutSet = new Set(timeline.blackoutNodeIds);
     const viewerPoly = buildActorPolylineTimeline(this.index, timeline.viewerPath);
-    const maxTicks = Math.max(timeline.maxTicks, viewerPoly.segments.length, 1);
+    const maxTicks = Math.max(timeline.maxTicks, viewerPoly.tickCount, 1);
     const totalDurationMs = maxTicks * Math.max(400, timeline.msPerTick);
 
     let currentFloor: FloorId = isSpec ? baseView.activeFloor : timeline.viewerInitialFloor;
@@ -816,33 +814,79 @@ export class InteractiveMapRenderer {
     points: Array<[number, number]>;
     exitFloor?: FloorId;
   }> {
-    const segments: Array<{ points: Array<[number, number]>; exitFloor?: FloorId }> = [];
-    let currentPts: Array<[number, number]> = [];
-    for (let i = 0; i < path.length; i++) {
-      const curr = this.index.nodeMap.get(path[i]!);
-      if (curr && curr.floor === floor) {
-        if (i > 0) {
-          const prev = this.index.nodeMap.get(path[i - 1]!);
-          if (prev && prev.floor === floor) {
-            const wps = this.index.edgeWaypoints.get(`${prev.id}->${curr.id}`) ?? [];
-            for (const wp of wps) currentPts.push(wp);
-          }
+    return buildFloorRouteRuns(this.index, path)
+      .filter((run) => run.floor === floor && !run.stationary && run.points.length >= 2)
+      .map((run) => ({
+        points: run.points,
+        ...(run.exitFloor ? { exitFloor: run.exitFloor } : {})
+      }));
+  }
+
+  /**
+   * Draws directional chevron arrowheads directly along segment midpoints (`p1 -> p2`),
+   * matching `src/renderer/mapRenderer.ts` so arrows never bisect corners or disappear on
+   * straight 2-point routes.
+   */
+  private drawSegmentArrowheads(
+    pts: ReadonlyArray<[number, number]>,
+    color: string,
+    strokeWidth: number,
+    opacity: number
+  ): void {
+    if (pts.length < 2) return;
+    const head = Math.min(12.5, Math.max(8, strokeWidth * 2.9));
+
+    const appendArrowAt = (p1: [number, number], p2: [number, number]) => {
+      const ax = p1[0] + (p2[0] - p1[0]) * 0.55;
+      const ay = p1[1] + (p2[1] - p1[1]) * 0.55;
+      const ang = Math.atan2(p2[1] - p1[1], p2[0] - p1[0]);
+      const tipX = ax + Math.cos(ang) * (head * 0.52);
+      const tipY = ay + Math.sin(ang) * (head * 0.52);
+      const leftX = ax - head * Math.cos(ang - 0.44);
+      const leftY = ay - head * Math.sin(ang - 0.44);
+      const notchX = ax - head * 0.62 * Math.cos(ang);
+      const notchY = ay - head * 0.62 * Math.sin(ang);
+      const rightX = ax - head * Math.cos(ang + 0.44);
+      const rightY = ay - head * Math.sin(ang + 0.44);
+
+      const arrow = document.createElementNS(SVG_NS, 'path');
+      arrow.setAttribute(
+        'd',
+        `M ${tipX.toFixed(1)} ${tipY.toFixed(1)} L ${leftX.toFixed(1)} ${leftY.toFixed(1)} L ${notchX.toFixed(1)} ${notchY.toFixed(1)} L ${rightX.toFixed(1)} ${rightY.toFixed(1)} Z`
+      );
+      arrow.setAttribute('fill', color);
+      arrow.setAttribute('stroke', 'rgba(245, 236, 216, 0.92)');
+      arrow.setAttribute('stroke-width', '1.2');
+      arrow.setAttribute('stroke-linejoin', 'round');
+      arrow.setAttribute('opacity', String(Math.min(0.98, opacity + 0.06)));
+      arrow.setAttribute('pointer-events', 'none');
+      this.svgEl.appendChild(arrow);
+    };
+
+    let drawn = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p1 = pts[i]!;
+      const p2 = pts[i + 1]!;
+      const segLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+      if (segLen < 38) continue;
+      appendArrowAt(p1, p2);
+      drawn += 1;
+    }
+
+    if (drawn === 0) {
+      let bestIdx = 0;
+      let bestLen = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const segLen = Math.hypot(pts[i + 1]![0] - pts[i]![0], pts[i + 1]![1] - pts[i]![1]);
+        if (segLen > bestLen) {
+          bestLen = segLen;
+          bestIdx = i;
         }
-        currentPts.push([curr.x, curr.y]);
-      } else {
-        if (currentPts.length >= 2) {
-          segments.push({
-            points: simplifyCorridorHairpins(currentPts),
-            exitFloor: curr?.floor
-          });
-        }
-        currentPts = [];
+      }
+      if (bestLen >= 14) {
+        appendArrowAt(pts[bestIdx]!, pts[bestIdx + 1]!);
       }
     }
-    if (currentPts.length >= 2) {
-      segments.push({ points: simplifyCorridorHairpins(currentPts) });
-    }
-    return segments;
   }
 
   private drawRoutePolyline(
@@ -855,8 +899,7 @@ export class InteractiveMapRenderer {
       showPins: boolean;
       strokeWidth: number;
       isPlayback?: boolean;
-      markerId?: string;
-      defs?: SVGDefsElement;
+      showArrows?: boolean;
       stepTag?: string;
     }
   ): void {
@@ -875,12 +918,15 @@ export class InteractiveMapRenderer {
       const fg = document.createElementNS(SVG_NS, 'path');
       fg.setAttribute('d', d);
       fg.setAttribute('class', opts.isPlayback ? 'route-path active-playback' : 'route-path');
-      fg.setAttribute('style', `stroke:${opts.color};stroke-width:${opts.strokeWidth};opacity:${opts.opacity};${opts.dashed ? '' : 'stroke-dasharray:none;animation:none;'}`);
-      if (opts.markerId && opts.defs) {
-        addArrowMarker(opts.defs, opts.markerId, opts.color);
-        fg.setAttribute('marker-mid', `url(#${opts.markerId})`);
-      }
+      fg.setAttribute(
+        'style',
+        `stroke:${opts.color};stroke-width:${opts.strokeWidth};opacity:${opts.opacity};${opts.dashed ? '' : 'stroke-dasharray:none;animation:none;'}`
+      );
       this.svgEl.appendChild(fg);
+
+      if (opts.showArrows) {
+        this.drawSegmentArrowheads(pts, opts.color, opts.strokeWidth, opts.opacity);
+      }
 
       // Stair transfer pill when leaving this floor
       if (seg.exitFloor && seg.exitFloor !== floor) {
@@ -889,8 +935,21 @@ export class InteractiveMapRenderer {
       }
 
       if (opts.stepTag) {
-        const midPt = pts[Math.floor(pts.length / 2)]!;
-        this.drawSmallPill(midPt[0], midPt[1] - 14, opts.stepTag, opts.color);
+        // Place step badge near t=0.28 of longest segment so it stays clear of the t=0.55 arrowhead
+        let bestIdx = 0;
+        let bestLen = 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const len = Math.hypot(pts[i + 1]![0] - pts[i]![0], pts[i + 1]![1] - pts[i]![1]);
+          if (len > bestLen) {
+            bestLen = len;
+            bestIdx = i;
+          }
+        }
+        const a = pts[bestIdx]!;
+        const b = pts[bestIdx + 1]!;
+        const tx = a[0] + (b[0] - a[0]) * 0.28;
+        const ty = a[1] + (b[1] - a[1]) * 0.28 - 15;
+        this.drawSmallPill(tx, ty, opts.stepTag, opts.color);
       }
     }
 
@@ -964,6 +1023,7 @@ export class InteractiveMapRenderer {
       el.setAttribute('d', seg.points.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p[0]} ${p[1]}`).join(' '));
       el.setAttribute('class', 'last-player-path');
       this.svgEl.appendChild(el);
+      this.drawSegmentArrowheads(seg.points, '#2a5c52', 2.4, 0.55);
     }
   }
 

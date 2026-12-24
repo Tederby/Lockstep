@@ -24,6 +24,55 @@ const SUSPECT_MARKS: ReadonlyArray<[string, string]> = [
   ['safe', 'Aman']
 ];
 
+type LogCategory = 'all' | 'clue' | 'action' | 'danger' | 'route';
+
+const LOG_CATEGORY_META: ReadonlyArray<{ id: LogCategory; label: string }> = [
+  { id: 'all', label: 'Semua' },
+  { id: 'clue', label: 'Clue' },
+  { id: 'action', label: 'Aksi' },
+  { id: 'danger', label: 'Bahaya' },
+  { id: 'route', label: 'Rute' }
+];
+
+function classifyLogCategory(log: WebClueLogEntry): Exclude<LogCategory, 'all'> {
+  const id = log.id;
+  const tag = log.tag.toUpperCase();
+  if (
+    id.startsWith('witness_') ||
+    id.startsWith('scream_') ||
+    id.startsWith('kill_') ||
+    id.startsWith('spec_kill_') ||
+    tag.includes('SAKSI') ||
+    tag.includes('TERIAKAN') ||
+    tag.includes('ELIMINASI')
+  ) {
+    return 'danger';
+  }
+  if (
+    id.startsWith('gimmick_') ||
+    id.startsWith('task_') ||
+    id.startsWith('tkp_') ||
+    tag.includes('GIMMICK') ||
+    tag.includes('TUGAS') ||
+    tag.includes('TASK') ||
+    tag.includes('FORENSIK')
+  ) {
+    return 'action';
+  }
+  if (
+    id.startsWith('route_') ||
+    id.startsWith('init_') ||
+    id.startsWith('spec_step_') ||
+    tag.includes('RUTE') ||
+    tag.includes('KEMBALI') ||
+    tag.includes('PREVIEW') ||
+    tag.includes('LOCKSTEP')
+  ) {
+    return 'route';
+  }
+  return 'clue';
+}
+
 interface AppUiState {
   snapshot: WebSessionSnapshot | null;
   activeFloor: FloorId;
@@ -38,6 +87,7 @@ interface AppUiState {
   isPlayingBack: boolean;
   pendingFinalized: WebStepFinalizedPayload | null;
   logs: WebClueLogEntry[];
+  logFilter: LogCategory;
   unreadLogs: boolean;
   chatMessages: WebChatMessage[];
   unreadChat: boolean;
@@ -136,9 +186,16 @@ async function bootstrap(): Promise<void> {
   const playbackBannerEl = byId<HTMLElement>('playbackBanner');
   const playbackTextEl = byId<HTMLElement>('playbackText');
   const dramaOverlayEl = byId<HTMLElement>('dramaOverlay');
+  const roomInfoPopupEl = byId<HTMLElement>('roomInfoPopup');
+  const roomPopupTitleEl = byId<HTMLElement>('roomPopupTitle');
+  const roomPopupFloorEl = byId<HTMLElement>('roomPopupFloor');
+  const roomPopupBadgesEl = byId<HTMLElement>('roomPopupBadges');
+  const roomPopupBodyEl = byId<HTMLElement>('roomPopupBody');
+  const roomPopupCloseBtn = byId<HTMLButtonElement>('roomPopupClose');
   const selRoomNameEl = byId<HTMLElement>('selRoomName');
   const selRoomHintEl = byId<HTMLElement>('selRoomHint');
   const selMetaEl = byId<HTMLElement>('selMeta');
+  const roomInfoBtn = byId<HTMLButtonElement>('roomInfoBtn');
   const gimmickTargetBarEl = byId<HTMLElement>('gimmickTargetBar');
   const devilQuickBarEl = byId<HTMLElement>('devilQuickBar');
   const quickVoteBarEl = byId<HTMLElement>('quickVoteBar');
@@ -149,6 +206,7 @@ async function bootstrap(): Promise<void> {
   const unreadDotEl = byId<HTMLElement>('unreadDot');
   const dossierPanelEl = byId<HTMLElement>('dossierPanel');
   const dossierBodyEl = byId<HTMLElement>('dossierBody');
+  const logFilterBarEl = byId<HTMLElement>('logFilterBar');
   const clueFeedEl = byId<HTMLElement>('clueFeed');
   const suspectListEl = byId<HTMLElement>('suspectList');
   const chatTabBtn = byId<HTMLButtonElement>('chatTabBtn');
@@ -207,6 +265,7 @@ async function bootstrap(): Promise<void> {
         step: 1
       }
     ],
+    logFilter: 'all',
     unreadLogs: false,
     chatMessages: [],
     unreadChat: false,
@@ -266,19 +325,184 @@ async function bootstrap(): Promise<void> {
     if (node) gestures.focusOnX(node.x);
   }
 
-  function selectRoom(roomId: string): void {
+  function hideRoomInfoPopup(): void {
+    roomInfoPopupEl.style.display = 'none';
+  }
+
+  function hasSpecialRoomInfo(snap: WebSessionSnapshot, roomId: string): boolean {
+    if (gimmickByRoom.has(roomId)) return true;
+    if (snap.self.currentTask && snap.self.currentTask.roomId === roomId) return true;
+    if (snap.activeBlackoutNodeIds.includes(roomId)) return true;
+    if (snap.discoveredCorpses.some((c) => c.roomId === roomId)) return true;
+    if (snap.self.devilIntel?.highRiskTaskRoomIds.includes(roomId)) return true;
+    if (snap.self.devilIntel?.previousStepSoloRooms.includes(roomId)) return true;
+    if (snap.spectatorIntel?.highRiskTaskRoomIds.includes(roomId)) return true;
+    if (snap.spectatorIntel?.allCorpses.some((c) => c.roomId === roomId)) return true;
+    return false;
+  }
+
+  function showRoomInfoPopup(roomId: string): void {
     const snap = state.snapshot;
-    if (
-      !snap ||
-      state.isPlayingBack ||
-      snap.phase !== 'ROAMING_STEP' ||
-      !snap.self.alive ||
-      snap.self.spectator
-    ) {
+    if (!snap) return;
+    const node = mapIndex.nodeMap.get(roomId);
+    if (!node) return;
+
+    const gimmick = gimmickByRoom.get(roomId);
+    const ownTask = snap.self.currentTask?.roomId === roomId ? snap.self.currentTask : null;
+    const isBlackout = snap.activeBlackoutNodeIds.includes(roomId);
+    const corpse = snap.discoveredCorpses.find((c) => c.roomId === roomId);
+    const specCorpse = snap.spectatorIntel?.allCorpses.find((c) => c.roomId === roomId);
+    const isHighRiskRadar =
+      snap.self.devilIntel?.highRiskTaskRoomIds.includes(roomId) ||
+      snap.spectatorIntel?.highRiskTaskRoomIds.includes(roomId);
+    const isSoloScent = snap.self.devilIntel?.previousStepSoloRooms.includes(roomId);
+
+    roomPopupTitleEl.textContent = node.name || node.shortLabel;
+    roomPopupFloorEl.textContent = node.isOutdoor ? `${node.floor} • Luar` : node.floor;
+    roomPopupBadgesEl.innerHTML = '';
+    roomPopupBodyEl.innerHTML = '';
+
+    const addBadge = (text: string, variant = '') => {
+      const b = document.createElement('span');
+      b.className = `room-popup-badge${variant ? ` ${variant}` : ''}`;
+      b.textContent = text;
+      roomPopupBadgesEl.appendChild(b);
+    };
+
+    const addSection = (title: string, text: string, variant = '') => {
+      const sec = document.createElement('div');
+      sec.className = `room-popup-section${variant ? ` ${variant}` : ''}`;
+      const strong = document.createElement('strong');
+      strong.textContent = title;
+      const body = document.createElement('div');
+      body.textContent = text;
+      sec.append(strong, body);
+      roomPopupBodyEl.appendChild(sec);
+    };
+
+    if (roomId === snap.self.currentRoomId && !snap.canViewOmniscient) {
+      addBadge('Posisimu', 'task');
+    }
+    if (gimmick) addBadge(`Gimmick: ${gimmick.name}`);
+    if (ownTask) {
+      addBadge(
+        ownTask.completed
+          ? 'Tugas Selesai'
+          : ownTask.risk === 'high'
+            ? 'Tugas Risiko Tinggi'
+            : 'Tugas Aktif',
+        ownTask.risk === 'high' ? 'danger' : 'task'
+      );
+    } else if (isHighRiskRadar) {
+      addBadge('Radar Tugas Tinggi', 'danger');
+    }
+    if (isSoloScent) addBadge('Solo Langkah Lalu', 'danger');
+    if (isBlackout) addBadge('Blackout Aktif', 'dark');
+    if (corpse || specCorpse) addBadge('TKP', 'danger');
+
+    if (ownTask) {
+      const statusText = ownTask.completed
+        ? 'Status: Sudah selesai.'
+        : 'Akhiri langkah di ruangan ini untuk menyelesaikan tugas dan memperoleh petunjuk.';
+      addSection(
+        `🔧 ${ownTask.taskTitle}`,
+        `${ownTask.taskDescription} ${statusText}`,
+        ownTask.risk === 'high' ? 'danger' : 'task'
+      );
+    }
+
+    if (gimmick) {
+      const extraTargetHint = gimmick.needsPlayerTarget
+        ? ' Pilih target pemain di dropdown bawah sebelum konfirmasi.'
+        : gimmick.needsRoomTarget && snap.self.role === 'devil'
+          ? ' Pilih ruangan target Blackout di dropdown bawah sebelum konfirmasi.'
+          : '';
+      addSection(`✦ ${gimmick.name}`, `${gimmick.shortDesc}${extraTargetHint}`);
+    }
+
+    if (corpse) {
+      addSection(
+        `🩸 TKP — ${corpse.victimName}`,
+        corpse.tkpRevisitActive
+          ? 'Forensik lanjutan tersedia: akhiri langkah di sini untuk memeriksa jejak tambahan.'
+          : 'Korban ditemukan di ruangan ini.'
+      , 'danger');
+    } else if (specCorpse) {
+      addSection(
+        `💀 Korban — ${specCorpse.victimName}`,
+        specCorpse.discovered ? 'Sudah dilaporkan ke Sidang.' : 'Belum ditemukan pemain lain.',
+        'danger'
+      );
+    }
+
+    if (isBlackout) {
+      addSection(
+        '⚡ Blackout Aktif',
+        'Penglihatan langsung di ruangan ini terputus — pemain hanya menerima sinyal samar/suara.'
+      , 'danger');
+    }
+
+    if (roomPopupBodyEl.childElementCount === 0) {
+      addSection(
+        'Ruangan Reguler',
+        'Tidak ada gimmick khusus atau tugas aktif di ruangan ini. Gunakan untuk rute taktis atau membangun alibi.'
+      );
+    }
+
+    roomInfoPopupEl.style.display = 'block';
+  }
+
+  function showStepOutcomePopup(payload: WebStepFinalizedPayload): void {
+    const urgentLogs = payload.clueLogs.filter((l) => classifyLogCategory(l) === 'danger');
+    if (!payload.taskSummary && !payload.gimmickSummary && !payload.tkpSummary && urgentLogs.length === 0) {
       return;
     }
+
+    const endNode = mapIndex.nodeMap.get(payload.viewerEndRoomId);
+    roomPopupTitleEl.textContent = `Hasil Langkah ${payload.step}`;
+    roomPopupFloorEl.textContent = endNode ? `${endNode.shortLabel} (${endNode.floor})` : payload.viewerEndRoomId;
+    roomPopupBadgesEl.innerHTML = '';
+    roomPopupBodyEl.innerHTML = '';
+
+    const addSection = (title: string, text: string, variant = '') => {
+      const sec = document.createElement('div');
+      sec.className = `room-popup-section${variant ? ` ${variant}` : ''}`;
+      const strong = document.createElement('strong');
+      strong.textContent = title;
+      const body = document.createElement('div');
+      body.textContent = text;
+      sec.append(strong, body);
+      roomPopupBodyEl.appendChild(sec);
+    };
+
+    if (payload.taskSummary) {
+      addSection('🔧 Tugas Selesai', payload.taskSummary, 'task');
+    }
+    if (payload.gimmickSummary) {
+      addSection('✦ Hasil Gimmick Ruangan', payload.gimmickSummary);
+    }
+    if (payload.tkpSummary) {
+      addSection('🔍 Forensik TKP', payload.tkpSummary, 'danger');
+    }
+    for (const ul of urgentLogs.slice(0, 2)) {
+      addSection(`⚠️ ${ul.tag}`, ul.text, 'danger');
+    }
+
+    roomInfoPopupEl.style.display = 'block';
+  }
+
+  function selectRoom(roomId: string): void {
+    const snap = state.snapshot;
+    if (!snap || state.isPlayingBack) return;
     const node = mapIndex.nodeMap.get(roomId);
     if (!node || node.selectable === false) return;
+
+    if (snap.phase !== 'ROAMING_STEP' || !snap.self.alive || snap.self.spectator) {
+      boardSfx.tap();
+      showRoomInfoPopup(roomId);
+      return;
+    }
+
     boardSfx.tap();
     try {
       navigator.vibrate?.(12);
@@ -290,6 +514,12 @@ async function bootstrap(): Promise<void> {
     state.previewPath = findClientShortestPath(mapIndex, snap.self.currentRoomId, roomId);
     hideBanner();
     renderAll();
+
+    if (hasSpecialRoomInfo(snap, roomId)) {
+      showRoomInfoPopup(roomId);
+    } else {
+      hideRoomInfoPopup();
+    }
   }
 
   function updateConnectionStatus(status: ConnectionStatus, detail?: string): void {
@@ -314,6 +544,9 @@ async function bootstrap(): Promise<void> {
       timerFillEl.style.width = '100%';
       return;
     }
+    roomInfoBtn.style.display =
+      state.isPlayingBack || snap.phase === 'LOBBY' ? 'none' : 'inline-grid';
+
     if (state.isPlayingBack) {
       timerLabelEl.textContent = '• Bergerak...';
       timerLabelEl.classList.remove('urgent');
@@ -414,10 +647,12 @@ async function bootstrap(): Promise<void> {
         ? `Jejak Langkah ${payload.step}: ${expCount} papasan, ${impCount} implisit.`
         : `Langkah ${payload.step} selesai.`;
     showBanner(msg, 3200);
+    showStepOutcomePopup(payload);
   }
 
   function startPlayback(timeline: WebPlaybackTimeline): void {
     if (!state.snapshot) return;
+    hideRoomInfoPopup();
     state.isPlayingBack = true;
     if (!state.snapshot.canViewOmniscient) {
       state.activeFloor = timeline.viewerInitialFloor;
@@ -1169,6 +1404,117 @@ async function bootstrap(): Promise<void> {
       selRoomHintEl.textContent = `Posisimu: ${currNode?.shortLabel ?? snap.self.currentRoomId} (${currNode?.floor ?? '1F'})`;
       selMetaEl.textContent = snap.self.submittedDestinationRoomId ? 'Terkunci' : 'Pilih tujuan';
     }
+    const targetInfoId = state.selectedRoomId ?? snap.self.currentRoomId;
+    roomInfoBtn.style.display = targetInfoId ? 'inline-grid' : 'none';
+  }
+
+  function renderLogs(): void {
+    const counts: Record<LogCategory, number> = {
+      all: state.logs.length,
+      clue: 0,
+      action: 0,
+      danger: 0,
+      route: 0
+    };
+    for (const log of state.logs) {
+      counts[classifyLogCategory(log)] += 1;
+    }
+
+    logFilterBarEl.innerHTML = '';
+    for (const meta of LOG_CATEGORY_META) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.role = 'tab';
+      btn.className = `log-filter-chip${state.logFilter === meta.id ? ' active' : ''}`;
+      btn.setAttribute('aria-selected', String(state.logFilter === meta.id));
+      const lbl = document.createElement('span');
+      lbl.textContent = meta.label;
+      const cnt = document.createElement('span');
+      cnt.className = 'log-filter-count';
+      cnt.textContent = `(${counts[meta.id]})`;
+      btn.append(lbl, cnt);
+      btn.addEventListener('click', () => {
+        boardSfx.tap();
+        state.logFilter = meta.id;
+        renderLogs();
+      });
+      logFilterBarEl.appendChild(btn);
+    }
+
+    const filtered =
+      state.logFilter === 'all'
+        ? state.logs
+        : state.logs.filter((l) => classifyLogCategory(l) === state.logFilter);
+
+    clueFeedEl.innerHTML = '';
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'log-empty-note';
+      empty.textContent = 'Belum ada catatan pada kategori ini.';
+      clueFeedEl.appendChild(empty);
+      return;
+    }
+
+    // Group entries by (cycle, step), keeping newest group first
+    const groups = new Map<string, { title: string; items: WebClueLogEntry[] }>();
+    for (const log of filtered) {
+      const isWelcome = log.id === 'init_welcome';
+      const key = isWelcome ? 'session_info' : `c${log.cycle}_s${log.step}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          title: isWelcome ? 'INFO SESI' : `SIKLUS ${log.cycle} • LANGKAH ${log.step}`,
+          items: []
+        };
+        groups.set(key, group);
+      }
+      group.items.push(log);
+    }
+
+    const catLabelMap: Record<Exclude<LogCategory, 'all'>, string> = {
+      clue: 'Clue',
+      action: 'Aksi',
+      danger: 'Bahaya',
+      route: 'Rute'
+    };
+
+    for (const group of groups.values()) {
+      const sec = document.createElement('section');
+      sec.className = 'log-group';
+
+      const hdr = document.createElement('div');
+      hdr.className = 'log-group-header';
+      const titleEl = document.createElement('span');
+      titleEl.textContent = group.title;
+      const countEl = document.createElement('span');
+      countEl.className = 'log-group-count';
+      countEl.textContent = `${group.items.length} catatan`;
+      hdr.append(titleEl, countEl);
+      sec.appendChild(hdr);
+
+      for (const log of group.items) {
+        const cat = classifyLogCategory(log);
+        const div = document.createElement('div');
+        div.className = `clue-item ${log.kind} cat-${cat}`;
+
+        const headRow = document.createElement('div');
+        headRow.className = 'clue-header-row';
+        const tag = document.createElement('div');
+        tag.className = 'clue-tag';
+        tag.textContent = log.tag;
+        const pill = document.createElement('span');
+        pill.className = 'clue-cat-pill';
+        pill.textContent = catLabelMap[cat];
+        headRow.append(tag, pill);
+
+        const body = document.createElement('div');
+        body.textContent = log.text;
+        div.append(headRow, body);
+        sec.appendChild(div);
+      }
+
+      clueFeedEl.appendChild(sec);
+    }
   }
 
   function renderHUD(): void {
@@ -1325,18 +1671,7 @@ async function bootstrap(): Promise<void> {
     renderSuspects(snap);
     renderChat();
 
-    clueFeedEl.innerHTML = '';
-    for (const log of state.logs) {
-      const div = document.createElement('div');
-      div.className = `clue-item ${log.kind}`;
-      const tag = document.createElement('div');
-      tag.className = 'clue-tag';
-      tag.textContent = log.tag;
-      const body = document.createElement('div');
-      body.textContent = log.text;
-      div.append(tag, body);
-      clueFeedEl.appendChild(div);
-    }
+    renderLogs();
 
     unreadDotEl.classList.toggle('show', state.unreadLogs || state.unreadChat);
     trailToggleBtn.classList.toggle('active', state.showTrails);
@@ -1379,6 +1714,25 @@ async function bootstrap(): Promise<void> {
       }
     });
   }
+
+  roomPopupCloseBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    boardSfx.tap();
+    hideRoomInfoPopup();
+  });
+
+  roomInfoBtn.addEventListener('click', () => {
+    if (!state.snapshot) return;
+    boardSfx.tap();
+    const targetId = state.selectedRoomId ?? state.snapshot.self.currentRoomId;
+    if (targetId) showRoomInfoPopup(targetId);
+  });
+
+  mapStageEl.addEventListener('click', (ev) => {
+    if (ev.target === mapStageEl || ev.target === mapSvgEl) {
+      hideRoomInfoPopup();
+    }
+  });
 
   zoomInBtn.addEventListener('click', () => gestures.zoomIn());
   zoomOutBtn.addEventListener('click', () => gestures.zoomOut());
